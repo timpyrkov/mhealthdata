@@ -79,6 +79,13 @@ class HealthkitExport:
         self.workouts = []
         self.userdata = {}
         self.warnings = []
+        # platform-neutral fields, see mhealthdata.export
+        self.platform = "healthkit"
+        self.clocks = {}
+        self.tz_evidence = []
+        self.run_info = {}
+        self.workout_rows = None
+        self.day_places = None
 
 
 def find_export_xml(path):
@@ -532,110 +539,6 @@ def _model_class(s):
 # Export -> npz files
 # ----------------------------------------------------------------------------
 
-MINUTE_TRACKS = ("steps", "sleep", "bpm")
-DAILY_TRACKS = ("weight", "rhr", "hrv")
-GROUPS = ("all", "mobile", "wearable", "mobapp")
-
-
-def build_arrays(hk, device_map=None, tz_file=None, tz_file_override=False):
-    """
-    Turn a parsed export into npz-ready dicts, one per group and per device.
-
-    Returns
-    -------
-    (generator, dict)
-        Generator of ``(name, data)`` with name in ``all, mobile, wearable, mobapp, <Device>``
-        (built lazily, one at a time, to keep memory low), and an info dict for ``run.json``.
-    """
-    from mhealthdata import grid, tz as tzm
-
-    classify_sources(hk.sources, device_map)
-    info = {"warnings": list(hk.warnings)}
-    t0 = [hk.records[k]["t0"] for k in MINUTE_TRACKS if len(hk.records[k]["t0"])]
-    t1 = [hk.records[k]["t1"] for k in MINUTE_TRACKS if len(hk.records[k]["t1"])]
-    if not t0:
-        raise ValueError("No steps, sleep or heart-rate records in this export.")
-    first = int(grid.seconds_to_ordinal(min(int(a.min()) for a in t0)))
-    last = int(grid.seconds_to_ordinal(max(int(a.max()) for a in t1)))
-    idate = grid.make_idate(first, last)
-    info["first_day"] = dt.date.fromordinal(first).isoformat()
-    info["last_day"] = dt.date.fromordinal(last).isoformat()
-    info["n_days"] = len(idate)
-
-    # time zone: observations only, best first
-    tz, tz_src = tzm.empty_tz(len(idate))
-    tzm.set_evidence(tz, tz_src, idate, tzm.offsets_from_zone_counts(hk.tz_tags), "tag")
-    gps_days = {}
-    for w in hk.workouts:
-        r = w.get("_route")
-        if r and r.get("tz") and "t0" in w:
-            day = int(grid.seconds_to_ordinal(w["t0"]))
-            gps_days.setdefault(day, tzm.zone_offset(r["tz"], day))
-    tzm.set_evidence(tz, tz_src, idate, gps_days, "gps")
-    u = hk.userdata
-    if u.get("export_day_utc") and u.get("export_offset_min") is not None:
-        day = dt.date.fromisoformat(u["export_day_utc"]).toordinal()
-        tzm.set_evidence(tz, tz_src, idate, {day: u["export_offset_min"]}, "export")
-    if tz_file is not None:
-        tzm.set_evidence(tz, tz_src, idate, tzm.load_tz_file(tz_file, idate), "file", override=tz_file_override)
-    unknown = sorted({z for c in hk.tz_tags.values() for z in c if tzm.zone(z) is None})
-    if unknown:
-        info["warnings"].append(f"unknown HKTimeZone names ignored: {unknown}")
-    info["tz_days_by_source"] = {k: int((tz_src == v).sum()) for k, v in tzm.TZ_SRC.items()}
-    info["_tz"] = (idate, tz.copy(), tz_src.copy())
-
-    long_records = {k: int(((hk.records[k]["t1"] - hk.records[k]["t0"]) > 86400).sum()) for k in MINUTE_TRACKS}
-    long_records = {k: v for k, v in long_records.items() if v}
-    if long_records:
-        info["warnings"].append(f"records longer than 24 h cut to 24 h: {long_records}")
-
-    cls = np.array([s["cls"] for s in hk.sources] or [""], dtype=object)
-    dev = np.array([s["dev"] for s in hk.sources] or [""], dtype=object)
-    selections = {"all": np.ones(len(cls), bool)}
-    for g in GROUPS[1:]:
-        selections[g] = cls == g
-    for d in sorted(set(dev) - {""}):
-        if d in selections:
-            d2 = d + "_device"
-            info["warnings"].append(f"device {d} renamed {d2} (clashes with a group name)")
-        else:
-            d2 = d
-        selections[d2] = dev == d
-
-    common = {
-        "idate": idate,
-        "tz": tz,
-        "tz_src": tz_src,
-        "platform": np.str_("healthkit"),
-        "dob": np.str_(u.get("dob") or ""),
-        "sex": np.str_(u.get("sex") or ""),
-        "height_cm": np.float32(u["height_cm"]) if u.get("height_cm") else np.float32(np.nan),
-    }
-    return _iter_arrays(hk, selections, common, idate), info
-
-
-def _iter_arrays(hk, selections, common, idate):
-    from mhealthdata import grid
-    for name, sel in selections.items():
-        data = dict(common)
-        data["device"] = np.str_(name)
-        has = False
-        for k in MINUTE_TRACKS:
-            r = hk.records[k]
-            m = sel[r["src"]] if len(r["src"]) else np.zeros(0, bool)
-            x = grid.render(k, r["t0"][m], r["t1"][m], r["value"][m], r["src"][m], idate)
-            data[k] = grid.to_uint8(x)
-            data[k + "_clock"] = np.str_("UTC")
-            has |= bool(m.any())
-        for k in DAILY_TRACKS:
-            r = hk.records[k]
-            m = sel[r["src"]] if len(r["src"]) else np.zeros(0, bool)
-            data[k] = grid.to_uint8(grid.daily(r["t0"][m], r["value"][m], idate))
-            has |= bool(m.any())
-        if has or name in GROUPS:
-            yield name, data
-
-
 def process(path, out_dir, user=None, localize=False, tz_file=None, tz_file_override=False,
             device_map=None, progress=False):
     """
@@ -664,99 +567,41 @@ def process(path, out_dir, user=None, localize=False, tz_file=None, tz_file_over
     dict
         Contents of ``run.json``.
     """
-    import json
     import time
-    import resource
-    import mhealthdata
-    from mhealthdata import tz as tzm
-
+    from mhealthdata import export, places
     tstart = time.time()
     path = os.path.expanduser(str(path))
-    out_dir = os.path.expanduser(str(out_dir))
-    if isinstance(device_map, str):
-        with open(os.path.expanduser(device_map), encoding="utf-8") as f:
-            device_map = json.load(f)
-    if user is None:
-        p = path.rstrip("/")
-        user = os.path.basename(os.path.dirname(p) if os.path.isfile(p) else p)
-
     hk = parse_export(path, progress=progress)
     n_routes = read_routes(path, hk)
-    t_parse = time.time() - tstart
-    arrays, info = build_arrays(hk, device_map, tz_file, tz_file_override)
-    idate, tz0, tz_src0 = info.pop("_tz")
-    os.makedirs(out_dir, exist_ok=True)
-    files = []
-    tz_after = None
-    for name, data in arrays:
-        if localize:
-            data = tzm.localize(data)
-            if name == "all":
-                tz_after = {k: int((data["tz_src"] == v).sum()) for k, v in tzm.TZ_SRC.items()}
-        fname = name + ".npz"
-        np.savez_compressed(os.path.join(out_dir, fname), **data)
-        files.append(fname)
-        del data
-
-    # user data and sources
-    u = dict(hk.userdata, user=user)
-    u["sources"] = [{k: s[k] for k in ("source", "device", "manufacturer", "model", "cls", "dev", "rule", "n")}
-                    for s in sorted(hk.sources, key=lambda s: -sum(s["n"].values()))]
-    with open(os.path.join(out_dir, "userdata.json"), "w", encoding="utf-8") as f:
-        json.dump(u, f, indent=1, ensure_ascii=False)
-
-    # full weight history (UTC dates), whatever the grid
-    w = hk.records["weight"]
-    order = np.argsort(w["t0"], kind="stable")
-    with open(os.path.join(out_dir, "weight.csv"), "w", encoding="utf-8") as f:
-        f.write("time_utc,weight_kg,source,class\n")
-        for i in order:
-            s = hk.sources[w["src"][i]]
-            t = str(np.datetime64(int(w["t0"][i]), "s"))
-            f.write(f'{t},{w["value"][i]:.2f},"{s["source"]}",{s["cls"]}\n')
-    # workouts and places, on the same tz as the npz files
-    tz1, tz_src1 = (tz0, tz_src0)
-    if localize:
-        if tz_file is not None:
-            tzm.set_evidence(tz1, tz_src1, idate, tzm.load_tz_file(tz_file, idate), "file",
-                             override=tz_file_override)
-        tz1, tz_src1 = tzm.fill_nearest(tz1, tz_src1)
-    write_csv(os.path.join(out_dir, "workouts.csv"), workout_rows(hk, idate, tz1, tz_src1), WORKOUT_COLUMNS)
-    place = day_places(hk, idate, tz1, tz_src1, tz_file)
-    write_csv(os.path.join(out_dir, "locations.csv"),
-              location_rows(idate, tz1, tz_src1, place, guess=localize), LOCATION_COLUMNS)
-    files += ["userdata.json", "weight.csv", "workouts.csv", "locations.csv", "run.json"]
-
-    run = {
-        "mhealthdata": mhealthdata.__version__,
-        "platform": "healthkit",
-        "input": os.path.abspath(path),
-        "user": user,
-        "localized": bool(localize),
-        "tz_file": tz_file,
-        "records": {k: int(len(v["t0"])) for k, v in hk.records.items()},
-        "workouts": len(hk.workouts),
-        "workout_routes": n_routes,
-        "gps_lookup": __import__("mhealthdata.places", fromlist=["x"]).gps_available(),
-        "seconds_parse": round(t_parse, 1),
-        "seconds_total": round(time.time() - tstart, 1),
-        "peak_rss_mb_process": _peak_rss_mb(),
-        "files": files,
-    }
-    run.update(info)
-    if localize:
-        run["tz_days_by_source_after_localize"] = tz_after
-    with open(os.path.join(out_dir, "run.json"), "w", encoding="utf-8") as f:
-        json.dump(run, f, indent=1, ensure_ascii=False)
-    return run
+    hk.device_map = export.load_device_map(device_map)
+    classify_sources(hk.sources, hk.device_map)
+    prepare(hk)
+    hk.run_info.update(workouts=len(hk.workouts), workout_routes=n_routes, gps_lookup=places.gps_available())
+    return export.write(hk, path, out_dir, user=user, localize=localize, tz_file=tz_file,
+                        tz_file_override=tz_file_override, t_parse=time.time() - tstart)
 
 
-def _peak_rss_mb():
-    """Peak resident memory of this process so far (MB)."""
-    import sys
-    import resource
-    r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return round(r / 2 ** 20 if sys.platform == "darwin" else r / 2 ** 10)
+def prepare(hk):
+    """Fill the platform-neutral fields used by :mod:`mhealthdata.export`."""
+    from mhealthdata import grid, tz as tzm
+    hk.platform = "healthkit"
+    hk.clocks = {"steps": "UTC", "sleep": "UTC", "bpm": "UTC"}
+    gps_days = {}
+    for w in hk.workouts:
+        r = w.get("_route")
+        if r and r.get("tz") and "t0" in w:
+            day = int(grid.seconds_to_ordinal(w["t0"]))
+            gps_days.setdefault(day, tzm.zone_offset(r["tz"], day))
+    u = hk.userdata
+    export_day = {}
+    if u.get("export_day_utc") and u.get("export_offset_min") is not None:
+        export_day = {dt.date.fromisoformat(u["export_day_utc"]).toordinal(): u["export_offset_min"]}
+    hk.tz_evidence = [("tag", tzm.offsets_from_zone_counts(hk.tz_tags)), ("gps", gps_days), ("export", export_day)]
+    unknown = sorted({z for c in hk.tz_tags.values() for z in c if tzm.zone(z) is None})
+    if unknown:
+        hk.warnings.append(f"unknown HKTimeZone names ignored: {unknown}")
+    hk.workout_rows = lambda idate, tz, tz_src: workout_rows(hk, idate, tz, tz_src)
+    hk.day_places = lambda idate, tz, tz_src, tz_file: day_places(hk, idate, tz, tz_src, tz_file)
 
 
 # ----------------------------------------------------------------------------
@@ -876,7 +721,7 @@ def workout_rows(hk, idate, tz, tz_src):
              zip(("device", "manufacturer", "model"),
                  (_device_fields(w.get("device")).get(k, "") for k in ("name", "manufacturer", "model")))}}
             for w in hk.workouts]
-    classify_sources(hk.sources + srcs)
+    classify_sources([dict(s) for s in hk.sources] + srcs, getattr(hk, "device_map", None))
     rows = []
     for w, s in zip(hk.workouts, srcs):
         if "t0" not in w:
@@ -943,50 +788,3 @@ def workout_rows(hk, idate, tz, tz_src):
 
 def _r(v, nd):
     return "" if v is None else round(v, nd)
-
-
-def write_csv(fname, rows, columns):
-    import csv
-    with open(fname, "w", newline="", encoding="utf-8") as f:
-        wr = csv.DictWriter(f, fieldnames=columns, extrasaction="ignore")
-        wr.writeheader()
-        wr.writerows(rows)
-
-
-WORKOUT_COLUMNS = ["start_utc", "end_utc", "start_local", "end_local", "tz_offset_min", "tz_src", "tz_name",
-                   "type", "duration_min", "distance_m", "calories_kcal", "altitude_gain_m", "avg_hr", "max_hr",
-                   "indoor", "temperature_c", "humidity_pct", "source", "device_class", "has_route",
-                   "country", "city"]
-LOCATION_COLUMNS = ["date", "tz_offset_min", "tz_src", "tz_name", "country", "city", "place_src"]
-
-
-def location_rows(idate, tz, tz_src, place, guess=False):
-    """
-    One row per grid day. ``place`` from :func:`day_places`. With ``guess``, days without a
-    place copy the nearest observed one and get ``place_src = guessed``.
-    """
-    from mhealthdata import tz as tzm
-    names = {v: k for k, v in tzm.TZ_SRC.items()}
-    n = len(idate)
-    near = None
-    if guess and place:
-        known = np.zeros(n, bool)
-        known[list(place)] = True
-        near = tzm.nearest_known(known)
-    rows = []
-    for i in range(n):
-        p, ps = place.get(i), None
-        if p is not None:
-            ps = p[3]
-        elif near is not None:
-            p, ps = place[int(near[i])], "guessed"
-        rows.append({
-            "date": dt.date.fromordinal(int(idate[i])).isoformat(),
-            "tz_offset_min": "" if np.isnan(tz[i]) else int(tz[i]),
-            "tz_src": names[int(tz_src[i])],
-            "tz_name": p[0] if p else "",
-            "country": (p[1] or "") if p else "",
-            "city": (p[2] or "") if p else "",
-            "place_src": ps or "",
-        })
-    return rows
