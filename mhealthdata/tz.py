@@ -99,8 +99,13 @@ def offsets_from_zone_counts(zone_counts):
 # ----------------------------------------------------------------------------
 
 def load_tz_file(path, idate):
+    """Per-day offsets from a ``motionscope_locations_v1`` file: {day ordinal: minutes}."""
+    return {day: zone_offset(e["tz"], day) for day, e in tz_file_days(path, idate).items()}
+
+
+def tz_file_days(path, idate):
     """
-    Per-day offsets from a ``motionscope_locations_v1`` JSON file.
+    Per-day entries of a ``motionscope_locations_v1`` JSON file.
 
     Rules: ``travels`` win over ``locations``; among overlapping entries of the
     same list the shorter one wins; on equal length the later start wins. If an
@@ -110,7 +115,7 @@ def load_tz_file(path, idate):
     Returns
     -------
     dict
-        day ordinal -> offset in minutes, for days of ``idate`` covered by the file.
+        day ordinal -> entry dict (``tz``, ``country``, ``city``), for days of ``idate`` covered by the file.
     """
     with open(path, encoding="utf-8") as f:
         d = json.load(f)
@@ -122,15 +127,15 @@ def load_tz_file(path, idate):
                 continue
             a = dt.date.fromisoformat(e["start"]).toordinal()
             b = dt.date.fromisoformat(e["end"]).toordinal() if e.get("end") else int(idate[-1])
-            entries.append((prio, -(b - a), a, b, name))
+            entries.append((prio, -(b - a), a, b, name, e.get("country"), e.get("city")))
     # best entry sorts last, so it overwrites the others
     entries.sort()
     best = {}
     lo, hi = int(idate[0]), int(idate[-1])
-    for prio, _, a, b, name in entries:
+    for prio, _, a, b, name, country, city in entries:
         for day in range(max(a, lo), min(b, hi) + 1):
-            best[day] = name
-    return {day: zone_offset(name, day) for day, name in best.items()}
+            best[day] = {"tz": name, "country": country, "city": city}
+    return best
 
 
 def _zone_from_latlon(lat, lon):
@@ -155,17 +160,25 @@ def fill_nearest(tz, tz_src):
     """
     tz = np.array(tz, np.float32)
     tz_src = np.array(tz_src, np.uint8)
-    known = np.flatnonzero(~np.isnan(tz))
-    if len(known) == 0:
+    if np.isnan(tz).all():
         raise ValueError("No time-zone evidence at all: cannot localize. Pass a --tz-file.")
     miss = np.flatnonzero(np.isnan(tz))
-    j = np.searchsorted(known, miss)
-    left = known[np.clip(j - 1, 0, len(known) - 1)]
-    right = known[np.clip(j, 0, len(known) - 1)]
-    use_left = (j > 0) & ((j == len(known)) | (miss - left <= right - miss))
-    tz[miss] = np.where(use_left, tz[left], tz[right])
+    tz[miss] = tz[nearest_known(~np.isnan(tz))[miss]]
     tz_src[miss] = TZ_SRC["guessed"]
     return tz, tz_src
+
+
+def nearest_known(known):
+    """For every position, the index of the nearest True in ``known`` (earlier wins on a tie)."""
+    idx = np.flatnonzero(known)
+    pos = np.arange(len(known))
+    j = np.searchsorted(idx, pos)
+    left = idx[np.clip(j - 1, 0, len(idx) - 1)]
+    right = idx[np.clip(j, 0, len(idx) - 1)]
+    use_left = (j > 0) & ((j == len(idx)) | (pos - left <= right - pos))
+    out = np.where(use_left, left, right)
+    out[idx] = idx
+    return out
 
 
 def shift_track(x, offsets, track):

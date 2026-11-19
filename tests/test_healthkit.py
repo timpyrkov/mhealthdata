@@ -50,6 +50,14 @@ RECORDS = [
 ]
 
 
+GPX = """<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg>
+<trkpt lon="106.70" lat="10.77"><time>2024-04-12T23:00:00Z</time></trkpt>
+<trkpt lon="106.71" lat="10.78"><time>2024-04-12T23:00:01Z</time></trkpt>
+<trkpt lon="106.72" lat="10.79"><time>2024-04-12T23:00:02Z</time></trkpt>
+</trkseg></trk></gpx>"""
+
+
 def make_zip(path, records=RECORDS, xml_name="exportación.xml"):
     xml = ['<?xml version="1.0" encoding="UTF-8"?>',
            '<!DOCTYPE HealthData [<!ELEMENT HealthData (ExportDate,Me,(Record|Workout)*)>]>',
@@ -58,13 +66,26 @@ def make_zip(path, records=RECORDS, xml_name="exportación.xml"):
            ' <Me HKCharacteristicTypeIdentifierDateOfBirth="1980-01-02" '
            'HKCharacteristicTypeIdentifierBiologicalSex="HKBiologicalSexFemale"/>']
     xml += records
-    xml += ['<Workout workoutActivityType="HKWorkoutActivityTypeWalking" sourceName="Tim’s Apple Watch" '
-            'startDate="2024-04-10 18:00:00 +0200" endDate="2024-04-10 19:00:00 +0200">'
-            '<MetadataEntry key="HKTimeZone" value="Europe/Madrid"/></Workout>', '</HealthData>']
+    xml += ['<Workout workoutActivityType="HKWorkoutActivityTypeWalking" duration="60" durationUnit="min" '
+            'sourceName="Tim’s Apple Watch" startDate="2024-04-10 18:00:00 +0200" endDate="2024-04-10 19:00:00 +0200">'
+            '<MetadataEntry key="HKTimeZone" value="Europe/Madrid"/>'
+            '<MetadataEntry key="HKWeatherTemperature" value="68 degF"/>'
+            '<MetadataEntry key="HKWeatherHumidity" value="6500 %"/>'
+            '<WorkoutStatistics type="HKQuantityTypeIdentifierDistanceWalkingRunning" sum="3.5" unit="km"/>'
+            '<WorkoutStatistics type="HKQuantityTypeIdentifierHeartRate" average="101" maximum="130" unit="count/min"/>'
+            '</Workout>',
+            # older-style workout, two days later, with a GPS route in Ho Chi Minh City, no tag
+            '<Workout workoutActivityType="HKWorkoutActivityTypeRunning" duration="1800" durationUnit="s" '
+            'totalDistance="5" totalDistanceUnit="km" totalEnergyBurned="300" totalEnergyBurnedUnit="kcal" '
+            'sourceName="Tim’s Apple Watch" startDate="2024-04-13 01:00:00 +0200" endDate="2024-04-13 01:30:00 +0200">'
+            '<WorkoutRoute sourceName="Tim’s Apple Watch"><FileReference path="/workout-routes/route_1.gpx"/>'
+            '</WorkoutRoute></Workout>',
+            '</HealthData>']
     name = unicodedata.normalize("NFD", xml_name)       # iOS writes the NFD form
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr(f"apple_health_export/{name}", "\n".join(xml))
         zf.writestr("apple_health_export/export_cda.xml", "<cda/>")
+        zf.writestr("apple_health_export/workout-routes/route_1.gpx", GPX)
     return path
 
 
@@ -93,7 +114,7 @@ def test_parse(export_zip):
     assert dt.datetime.fromtimestamp(int(t0), dt.timezone.utc) == dt.datetime(2024, 4, 10, 8, 0, tzinfo=dt.timezone.utc)
     assert sorted(hk.records["sleep"]["value"].tolist()) == [2, 3, 6, 7]
     assert hk.tz_tags[ordinal(2024, 4, 11)]["Asia/Ho_Chi_Minh"] == 1
-    assert len(hk.workouts) == 1
+    assert len(hk.workouts) == 2
 
 
 def test_classify(export_zip):
@@ -140,7 +161,7 @@ def test_process(export_zip, tmp_path):
     # tz: tag on both days, NaN elsewhere
     assert a["tz"][i] == 120 and a["tz_src"][i] == tzm.TZ_SRC["tag"]
     assert a["tz"][i + 1] == 420
-    assert np.isnan(a["tz"][i + 2]) and a["tz_src"][i + 2] == 0
+    assert np.isnan(a["tz"][i + 3]) and a["tz_src"][i + 3] == 0     # 04-12 has the GPS route
     assert str(a["dob"]) == "1980-01-02" and float(a["height_cm"]) == pytest.approx(180)
     u = json.load(open(out / "userdata.json", encoding="utf-8"))
     assert u["user"] == "Tim" and len(u["sources"]) == len(parse_export(export_zip).sources)
@@ -148,6 +169,7 @@ def test_process(export_zip, tmp_path):
 
 
 def test_localize(export_zip, tmp_path):
+    from mhealthdata import places
     utc = tmp_path / "utc"
     loc = tmp_path / "loc"
     process(export_zip, utc)
@@ -162,7 +184,7 @@ def test_localize(export_zip, tmp_path):
     assert b["sleep"][i + 2, 2 * 60 + 30] == 3                     # REM 19:30 UTC 04-11 = 02:30 local 04-12
     assert b["tz_src"][i - 2] == tzm.TZ_SRC["guessed"] and b["tz"][i - 2] == 120   # 04-09 itself is tagged (in-bed record)
     assert b["tz_src"][i + 4] == tzm.TZ_SRC["guessed"] and b["tz"][i + 4] == 420
-    assert run["tz_days_by_source_after_localize"]["guessed"] == len(b["idate"]) - 3
+    assert run["tz_days_by_source_after_localize"]["guessed"] == len(b["idate"]) - 3 - places.gps_available()
 
 
 def test_fill_nearest_tie_goes_earlier():
@@ -217,3 +239,35 @@ def test_cli_batch(tmp_path):
     for u in ("A", "B"):
         run = json.load(open(tmp_path / "WORK" / u / "run.json"))
         assert run["user"] == u and run["localized"]
+
+
+def test_workouts_and_locations(export_zip, tmp_path):
+    import csv
+    from mhealthdata import places
+    out = tmp_path / "out"
+    run = process(export_zip, out)
+    assert run["workout_routes"] == 1
+    w = list(csv.DictReader(open(out / "workouts.csv", encoding="utf-8")))
+    assert [x["type"] for x in w] == ["Walking", "Running"]
+    a, b = w
+    assert a["start_utc"] == "2024-04-10 16:00:00" and a["start_local"] == "2024-04-10 18:00:00"
+    assert a["tz_src"] == "tag" and a["tz_name"] == "Europe/Madrid"
+    assert float(a["distance_m"]) == 3500 and float(a["avg_hr"]) == 101 and float(a["max_hr"]) == 130
+    assert float(a["temperature_c"]) == 20 and float(a["humidity_pct"]) == 65
+    assert a["has_route"] == "no" and a["device_class"] == "wearable"
+    assert float(b["duration_min"]) == 30 and float(b["distance_m"]) == 5000 and float(b["calories_kcal"]) == 300
+    assert b["has_route"] == "yes"
+    text = (out / "workouts.csv").read_text() + (out / "locations.csv").read_text()
+    assert "106.7" not in text and "10.78" not in text            # no coordinates written
+    loc = {r["date"]: r for r in csv.DictReader(open(out / "locations.csv", encoding="utf-8"))}
+    assert loc["2024-04-10"]["tz_name"] == "Europe/Madrid" and loc["2024-04-10"]["country"] == "ES"
+    assert loc["2024-04-10"]["place_src"] == "tag"
+    assert loc["2024-04-08"]["place_src"] == "" and loc["2024-04-08"]["tz_offset_min"] == ""
+    if places.gps_available():
+        assert b["tz_src"] == "gps" and b["tz_offset_min"] == "420" and b["country"] == "VN"
+        assert loc["2024-04-12"]["place_src"] == "gps" and loc["2024-04-12"]["tz_src"] == "gps"
+    # with -l every day has an offset and a place
+    run = process(export_zip, tmp_path / "loc", localize=True)
+    loc = list(csv.DictReader(open(tmp_path / "loc" / "locations.csv", encoding="utf-8")))
+    assert all(r["tz_offset_min"] != "" and r["tz_name"] != "" for r in loc)
+    assert loc[0]["place_src"] == "guessed" and loc[0]["tz_src"] == "guessed"

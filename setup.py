@@ -21,7 +21,7 @@ setup(
         "License :: OSI Approved :: MIT License",
         "Topic :: Scientific/Engineering",
     ],
-    python_requires=">=3.8",
+    python_requires=">=3.10",
     include_package_data=True,
     install_requires=[
         "lxml",
@@ -31,5 +31,10 @@ setup(
         "pytz",
         "tqdm",
     ],
+    extras_require={
+        # offline GPS -> time zone and GPS -> country/city for workout routes
+        "geo": ["timezonefinder", "reverse_geocoder"],
+        "test": ["pytest"],
+    },
 )
 
