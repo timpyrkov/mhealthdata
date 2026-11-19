@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 
-from mhealthdata.dataloader import *
-from pkg_resources import get_distribution
+__version__ = "0.2.0.dev0"
 
-__version__ = get_distribution('mhealthdata').version
+from mhealthdata.dataloader import *

@@ -130,3 +130,7 @@ dmypy.json
 
 # IDE
 .DS_Store
+
+# Local work
+playground/
+PLAN.md
