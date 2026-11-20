@@ -657,7 +657,7 @@ def day_places(hk, idate, tz, tz_src, tz_file=None):
                 out[day - i0] = (name, cc, city, "tag")
     for w in hk.workouts:
         r = w.get("_route")
-        if r and "t0" in w:
+        if r and r.get("tz") and "t0" in w:      # no zone without the [geo] extra
             i = int(_ordinal(w["t0"])) - i0
             if 0 <= i < n:
                 zc, zcity = places.zone_place(r.get("tz"))

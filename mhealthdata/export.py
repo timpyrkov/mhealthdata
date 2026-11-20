@@ -226,7 +226,10 @@ def write(ex, path, out_dir, user=None, localize=False, tz_file=None, tz_file_ov
 def peak_rss_mb():
     """Peak resident memory of this process so far (MB)."""
     import sys
-    import resource
+    try:
+        import resource
+    except ImportError:         # Windows
+        return None
     r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return round(r / 2 ** 20 if sys.platform == "darwin" else r / 2 ** 10)
 

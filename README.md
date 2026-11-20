@@ -25,6 +25,7 @@ Optional, for GPS → time zone and GPS → country/city of workout routes (offl
 ```
 pip install "mhealthdata[geo]"
 ```
+The deprecated 0.1 loaders in `mhealthdata.legacy` also need `pip install "mhealthdata[legacy]"` (matplotlib, pytz).
 
 # Quick start
 
@@ -34,6 +35,7 @@ python -m mhealthdata healthkit ~/Downloads/export.zip ~/out
 python -m mhealthdata samsung   ~/Downloads/samsunghealth_user_20240720120000.zip ~/out
 python -m mhealthdata fitbit    ~/Downloads/MyFitbitData.zip ~/out -l
 ```
+(`mhealthdata healthkit …` works too once the package is installed.)
 - `-l / --localize` puts every track on local time (see [Time zones](#time-zones))
 - `--tz-file F` adds a time-zone file for days the export says nothing about; `--tz-file-override` lets it win over the export
 - `--device-map F` (Apple Health) assigns data sources to `mobile` / `wearable` / `mobapp` / `skip` by hand

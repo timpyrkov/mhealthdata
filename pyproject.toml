@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mhealthdata"
+dynamic = ["version"]
+description = "Wearable health data to NumPy"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Tim Pyrkov", email = "tim.pyrkov@gmail.com" }]
+requires-python = ">=3.10"
+dependencies = [
+    "lxml",
+    "numpy>=1.22",
+    "pandas>=2.0",      # Samsung CSV reader
+    "tqdm",
+    "tzdata",           # time-zone database where the OS has none (Windows)
+]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering",
+]
+
+[project.optional-dependencies]
+# offline GPS -> time zone and GPS -> country/city for workout routes
+geo = ["timezonefinder", "reverse_geocoder"]
+# the deprecated 0.1 pandas loaders in mhealthdata.legacy
+legacy = ["matplotlib", "pytz"]
+test = ["pytest"]
+
+[project.scripts]
+mhealthdata = "mhealthdata.__main__:main"
+
+[project.urls]
+Homepage = "https://github.com/timpyrkov/mhealthdata"
+Documentation = "https://mhealthdata.readthedocs.io"
+
+[tool.setuptools]
+packages = ["mhealthdata"]
+
+[tool.setuptools.dynamic]
+version = { attr = "mhealthdata.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

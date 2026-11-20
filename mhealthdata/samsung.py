@@ -438,7 +438,7 @@ def prepare(ex):
         out = {}
         for w in ex.workouts:
             r = w.get("_route")
-            if r:
+            if r and r.get("tz"):                   # no zone without the [geo] extra
                 i = w["t0"] // 86400 + 719163 - i0
                 if 0 <= i < n:
                     zc, zcity = places.zone_place(r.get("tz"))

@@ -34,6 +34,7 @@ def test_loader_matches_files(tmp_path, cls, maker, name):
 
 
 def test_legacy_is_deprecated(tmp_path):
+    pytest.importorskip("matplotlib")           # legacy needs the [legacy] extra
     from mhealthdata import legacy
     with pytest.warns(DeprecationWarning):
         try:
