@@ -1,5 +1,13 @@
 #!/usr/bin/env python
 # -*- coding: utf8 -*-
+"""
+Pandas-based loaders of mhealthdata 0.1 (deprecated).
+
+Kept so old notebooks still run: ``from mhealthdata.legacy import HealthkitLoader``.
+They need an unzipped export, load the whole file into memory and convert to local
+time with the 0.1 rules. Use :mod:`mhealthdata.loaders` (``mhealthdata.HealthkitLoader``)
+for new work. This module will be removed in a later release.
+"""
 
 import os
 import pathlib
@@ -16,7 +24,6 @@ from mhealthdata.df2numpy import _get_time, _get_idate_imin
 from mhealthdata.df2numpy import to_1darray, to_2darray, combine_arrays
 from mhealthdata.timezone import find_timezone_mismatch, fix_timezone_mismatch
 import warnings
-warnings.filterwarnings('ignore')
 
 
 class DataLoader():
@@ -74,6 +81,8 @@ class DataLoader():
     """
 
     def __init__(self, path):
+        warnings.warn(f"mhealthdata.legacy.{type(self).__name__} is deprecated; use mhealthdata.{type(self).__name__}",
+                      DeprecationWarning, stacklevel=3)
         self.df = {}
         self.categories = {}
         self.userdata = {}

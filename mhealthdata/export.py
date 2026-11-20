@@ -43,9 +43,12 @@ def load_device_map(device_map):
     return device_map or {}
 
 
-def build_arrays(ex, tz_file=None, tz_file_override=False):
+def build_arrays(ex, tz_file=None, tz_file_override=False, names=None):
     """
     Day grid, daily tz track and a lazy generator of npz dicts (one per group and device).
+
+    ``names`` (optional) limits the generator to these groups/devices; ``info["devices"]``
+    always lists every available name.
 
     Returns
     -------
@@ -89,6 +92,13 @@ def build_arrays(ex, tz_file=None, tz_file_override=False):
             info["warnings"].append(f"device {d} renamed {d2} (clashes with a group name)")
         selections[d2] = (dev == d) & (cls != "skip")
 
+    info["devices"] = list(selections)
+    if names is not None:
+        unknown = [n for n in names if n not in selections]
+        if unknown:
+            raise KeyError(f"unknown device {unknown}; available: {list(selections)}")
+        selections = {n: selections[n] for n in names}
+
     u = ex.userdata
     common = {
         "idate": idate,
@@ -99,10 +109,10 @@ def build_arrays(ex, tz_file=None, tz_file_override=False):
         "sex": np.str_(u.get("sex") or ""),
         "height_cm": np.float32(u["height_cm"]) if u.get("height_cm") else np.float32(np.nan),
     }
-    return _iter_arrays(ex, selections, common, idate), info
+    return _iter_arrays(ex, selections, common, idate, force=names is not None), info
 
 
-def _iter_arrays(ex, selections, common, idate):
+def _iter_arrays(ex, selections, common, idate, force=False):
     for name, sel in selections.items():
         data = dict(common)
         data["device"] = np.str_(name)
@@ -119,7 +129,7 @@ def _iter_arrays(ex, selections, common, idate):
             m = sel[r["src"]] if len(r["src"]) else np.zeros(0, bool)
             data[k] = grid.to_uint8(grid.daily(r["t0"][m], r["value"][m], idate))
             has |= bool(m.any())
-        if has or name in GROUPS:
+        if has or force or name in GROUPS:
             yield name, data
 
 
@@ -142,6 +152,7 @@ def write(ex, path, out_dir, user=None, localize=False, tz_file=None, tz_file_ov
 
     arrays, info = build_arrays(ex, tz_file, tz_file_override)
     idate, tz0, tz_src0 = info.pop("_tz")
+    info.pop("devices")
     os.makedirs(out_dir, exist_ok=True)
     files = []
     tz_after = None

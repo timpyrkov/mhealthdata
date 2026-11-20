@@ -567,18 +567,9 @@ def process(path, out_dir, user=None, localize=False, tz_file=None, tz_file_over
     dict
         Contents of ``run.json``.
     """
-    import time
-    from mhealthdata import export, places
-    tstart = time.time()
-    path = os.path.expanduser(str(path))
-    hk = parse_export(path, progress=progress)
-    n_routes = read_routes(path, hk)
-    hk.device_map = export.load_device_map(device_map)
-    classify_sources(hk.sources, hk.device_map)
-    prepare(hk)
-    hk.run_info.update(workouts=len(hk.workouts), workout_routes=n_routes, gps_lookup=places.gps_available())
-    return export.write(hk, path, out_dir, user=user, localize=localize, tz_file=tz_file,
-                        tz_file_override=tz_file_override, t_parse=time.time() - tstart)
+    from mhealthdata.loaders import HealthkitLoader
+    wd = HealthkitLoader(path, progress=progress, device_map=device_map)
+    return wd.save(out_dir, user=user, localize=localize, tz_file=tz_file, tz_file_override=tz_file_override)
 
 
 def prepare(hk):

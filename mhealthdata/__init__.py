@@ -2,4 +2,4 @@
 
 __version__ = "0.2.0.dev0"
 
-from mhealthdata.dataloader import *
+from mhealthdata.loaders import HealthkitLoader, ShealthLoader, SHealthLoader, FitbitLoader, load

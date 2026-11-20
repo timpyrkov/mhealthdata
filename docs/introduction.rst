@@ -15,14 +15,17 @@ For example, a study `Pyrkov T.V. et al., Nat Comms 12, 2765 (2021) <https://www
 
 Features
 --------
-- Read health data export of ``Fitbit``, ``Samsung Health``, and ``Apple Healthkit``
-- Read all ``.xml``, ``.csv``, ``.json`` to pandas Dataframe
-- Fix time zone inconsistency and convert to local time
-- Device-centric approach - output numpy arrays for selected wearable devices
-- Resample to per-minute or per-day numpy arrays:
+- Reads the data exports of ``Apple Health``, ``Samsung Health`` and ``Fitbit`` straight from the zip
+- Streams the XML, so a 2.4 GB Apple Health export fits in under 1 GB of RAM
+- Resamples to per-minute and per-day numpy arrays on one week-aligned day grid:
 
     - (N days x 1440 minutes) for ``steps``, ``sleep``, and ``bpm``
     - (N days) for ``weight``, ``rhr``, and ``hrv``
+
+- Device-centric: arrays for all devices, for phones, for wearables, for apps, and for each device
+- Every track says whether it is on ``UTC`` or ``Local`` time; a daily ``tz`` track gives the offset and its source;
+  ``localize`` puts everything on local time
+- Workouts (``workouts.csv``) and per-day country/city (``locations.csv``), never raw coordinates
 
 
 Installation
@@ -31,63 +34,57 @@ Installation
 ::
 
 	pip install mhealthdata
+	pip install "mhealthdata[geo]"   # optional: GPS -> time zone and country/city
 
 
 Quick start
 -----------
 
-Assume we have ``Fitbit`` data export ``.zip`` downloaded to folder ``/Users/username/Downloads/wearable_data/`` and unzipped into a subfolder ``/Users/username/Downloads/wearable_data/User/`` with lots of ``.xml``, ``.csv``, ``.json`` and sub-folders inside.
+**Command line**::
 
-**Load data**::
+	python -m mhealthdata healthkit ~/Downloads/export.zip ~/out
+	python -m mhealthdata samsung ~/Downloads/samsunghealth_user_20240720120000.zip ~/out
+	python -m mhealthdata fitbit ~/Downloads/MyFitbitData.zip ~/out -l
+
+``-l`` puts every track on local time. The output folder holds ``all.npz``, ``mobile.npz``, ``wearable.npz``,
+``mobapp.npz``, one npz per device, ``userdata.json``, ``weight.csv``, ``workouts.csv``, ``locations.csv`` and ``run.json``.
+
+**Python**::
 
 	import mhealthdata
 
-	path = '/Users/username/Downloads/wearable_data/User/'
-	wdata = mhealthdata.FitbitLoader(path)
-
-- Use ``SHealthLoader()`` for loading Samsung Health export 
-- Use ``HealthkitLoader()`` for loading Apple Health export
-
-**Show loaded data**::
-
-	print(wdata.dataframes)
-	print(wdata.df['steps'].head())
+	wd = mhealthdata.load('~/Downloads/export.zip')   # or HealthkitLoader / ShealthLoader / FitbitLoader
+	print(wd.devices)    # ['all', 'mobile', 'wearable', 'mobapp', 'iPhone', 'Apple_Watch', ...]
+	data = wd.get_device_data('wearable', localize=True)
+	wd.save('~/out')     # same files as the command line
 
 
 Data Analysis and Visualization
 -------------------------------
 
-**Convert data to numpy arrays**::
-
-	data = wdata.get_device_data()
-
-- By default ``mhealthdata`` truncates ``steps/min``, ``heart rate/``, and ``weight`` in [kg] to physically meaningful range ``0 - 255``.
-- See valid device list: ``wdata.devices`` 
-- Get numpy arrays for specific device e.g. ``data = wdata.get_device_data('iPhone')``
-
 **Date range**::
 
-	from datetime import datetime
+	from datetime import date
 
-	idates = data['idate'] # ordinal days (January 1st of year 1 - is day 1)
-	dates = [datetime.fromordinal(d) for d in idates]
+	dates = [date.fromordinal(d) for d in data['idate']]   # ordinal days (January 1st of year 1 is day 1)
 	print(f'Date range {dates[0]} - {dates[-1]}')
-
 
 **Plot one day of data**::
 
-	import pylab as plt
+	import matplotlib.pyplot as plt
 
 	i = 9 # Day 10 has index 9
 	plt.figure(figsize=(12,6), facecolor='white')
-	plt.title(f'Date {dates[i].strftime("%Y-%m-%d")}')
-	for dname in ['sleep', 'bpm', 'steps']:
-			plt.plot(data[dname][i], label=dname)
+	plt.title(f'Date {dates[i]}')
+	for k in ['sleep', 'bpm', 'steps']:
+		plt.plot(data[k][i], label=f'{k} ({data[k + "_clock"]})')
 	plt.legend()
 	plt.show()
 
 - Zero values indicate missing data (also not walking and not sleeping for ``steps`` and ``sleep``)
-- By default ``mhealthdata`` pads data with zeros to match full weeks (Monday through Sunday), so some days at the beginning and at the end may be empty
+- The day grid is padded to full weeks (Monday through Sunday), so some days at the beginning and at the end may be empty
+- ``steps_clock``, ``sleep_clock`` and ``bpm_clock`` are ``"UTC"`` or ``"Local"``; ``tz`` is the local - UTC offset in
+  minutes per day (NaN = unknown) and ``tz_src`` says where it came from
 
 **Data correlations**::
 
@@ -101,7 +98,7 @@ Data Analysis and Visualization
 	r, p = pearsonr(x[mask], y[mask])
 	print(f'Correlation {r:.2f}, P-value {p:.2g}')
 
-- Missing data are a certaing problem in wearable data analysis
-- A study `Pyrkov T.V. et al., Nat Comms 12, 2765 (2021) <https://www.nature.com/articles/s41467-021-23014-1>`_ shows high consistency of recovery rates in quite different biological signals - physical activity measured by consumer wearable devices and laboratory blood cell counts. The typical recovery time of 1-2 weeks. The finding suggests it may be safe to use averaging windows or impute data gaps of several day length (though both affect noise and correlation and therefore should be used with caution).
+- Missing data are a real problem in wearable data analysis
+- A study `Pyrkov T.V. et al., Nat Comms 12, 2765 (2021) <https://www.nature.com/articles/s41467-021-23014-1>`_ shows high consistency of recovery rates in quite different biological signals - physical activity measured by consumer wearable devices and laboratory blood cell counts. The typical recovery time is 1-2 weeks. The finding suggests it may be safe to use averaging windows or impute data gaps of several day length (though both affect noise and correlation and therefore should be used with caution).
 
 

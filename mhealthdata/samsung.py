@@ -455,10 +455,6 @@ def prepare(ex):
 
 def process(path, out_dir, user=None, localize=False, tz_file=None, tz_file_override=False, **kw):
     """Samsung Health export -> ``out_dir`` (same files as HealthKit)."""
-    import time
-    from mhealthdata import export
-    tstart = time.time()
-    ex = parse_export(path)
-    prepare(ex)
-    return export.write(ex, path, out_dir, user=user, localize=localize, tz_file=tz_file,
-                        tz_file_override=tz_file_override, t_parse=time.time() - tstart)
+    from mhealthdata.loaders import ShealthLoader
+    return ShealthLoader(path).save(out_dir, user=user, localize=localize, tz_file=tz_file,
+                                  tz_file_override=tz_file_override)

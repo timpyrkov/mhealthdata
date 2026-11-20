@@ -1,28 +1,37 @@
 
-Basic DataLoader class
+Loading data
+------------
+
+.. autofunction:: mhealthdata.loaders.load
+
+Apple Health
+------------
+
+.. autoclass:: mhealthdata.loaders.HealthkitLoader
+   :members:
+   :inherited-members:
+
+Samsung Health
+--------------
+
+.. autoclass:: mhealthdata.loaders.ShealthLoader
+   :members:
+   :inherited-members:
+
+Fitbit
+------
+
+.. autoclass:: mhealthdata.loaders.FitbitLoader
+   :members:
+   :inherited-members:
+
+Time zones
+----------
+
+.. automodule:: mhealthdata.tz
+   :members: localize, TZ_SRC
+
+Deprecated 0.1 loaders
 ----------------------
 
-.. autoclass:: mhealthdata.dataloader.DataLoader
-   :members:
-
-
-Load Fitbit data
-----------------
-
-.. autoclass:: mhealthdata.dataloader.FitbitLoader
-   :members:
-
-Load Samsung Health data
-------------------------
-
-.. autoclass:: mhealthdata.dataloader.ShealthLoader
-   :members:
-
-Load Apple Healthkit data
--------------------------
-
-.. autoclass:: mhealthdata.dataloader.HealthkitLoader
-   :members:
-
-
-
+.. automodule:: mhealthdata.legacy
