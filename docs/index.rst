@@ -15,6 +15,7 @@ Documentation
    :maxdepth: 2
    :caption: Examples
 
+   scripts
    notebook/example
 
 

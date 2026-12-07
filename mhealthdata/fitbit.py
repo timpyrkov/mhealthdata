@@ -2,7 +2,7 @@
 """
 Fitbit export reader (``MyFitbitData`` zip or extracted folder).
 
-Clocks (PLAN §4):
+Clocks:
 
 - **steps**, **bpm** (``steps-*.json``, ``heart_rate-*.json``): ``dateTime`` is UTC.
 - **sleep** (``sleep-*.json``): local times without an offset; kept on the local clock.

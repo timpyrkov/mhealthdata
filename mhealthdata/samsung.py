@@ -2,7 +2,7 @@
 """
 Samsung Health export reader (zip or extracted folder).
 
-Clocks (PLAN §4):
+Clocks:
 
 - **bpm**, **sleep**: CSV ``start_time``/``end_time`` are UTC; every row carries its own
   ``time_offset`` (``UTC+0300``), which is used as tz evidence (``record``).

@@ -1,13 +1,7 @@
 #!/usr/bin/env python3
 """Plot one mhealthdata npz file.
 
-Without -w, writes one png of the whole date range (four stacked panels).
-With -w, writes one landscape png per 18 weeks (six rows by three columns). Each
-week draws steps, heart rate, and sleep on the same axes. -s splits sleep into stages.
-
-    python scripts/show_my_data.py -i Wearable.npz
-    python scripts/show_my_data.py -i Wearable.npz -w -o plots
-    python scripts/show_my_data.py -i Wearable.npz -w -s
+example: python scripts/show_my_data.py -i Wearable.npz
 """
 
 import argparse
@@ -70,9 +64,9 @@ def parser():
     p.add_argument("-o", "--output", default="",
                    help="folder for the png files (default: current directory)")
     p.add_argument("-w", "--weekly", action="store_true",
-                   help="18 weeks per landscape figure: steps, heart rate, and sleep together")
+                   help="18 weeks per landscape figure: steps, heart rate, and sleep together (default: off)")
     p.add_argument("-s", "--sleepstages", action="store_true",
-                   help="split sleep into stages; without this, sleep is one band and awake counts toward duration")
+                   help="split sleep into stages; without this, sleep is one band and awake counts toward duration (default: off)")
     return p
 
 

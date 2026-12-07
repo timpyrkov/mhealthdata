@@ -6,6 +6,13 @@ Loading data
 
 .. autofunction:: mhealthdata.parsers.get_tz_src_dict
 
+Fitbit
+------
+
+.. autoclass:: mhealthdata.parsers.FitbitLoader
+   :members:
+   :inherited-members:
+
 Apple Health
 ------------
 
@@ -17,13 +24,6 @@ Samsung Health
 --------------
 
 .. autoclass:: mhealthdata.parsers.ShealthLoader
-   :members:
-   :inherited-members:
-
-Fitbit
-------
-
-.. autoclass:: mhealthdata.parsers.FitbitLoader
    :members:
    :inherited-members:
 
@@ -42,3 +42,9 @@ Time zones
 
 .. automodule:: mhealthdata.tz_fix
    :members: tz_fix, tz_fix_steps_vs_bpm, tz_fix_steps_vs_sleep, tz_fix_sleep_vs_bpm
+
+Plotting
+--------
+
+.. automodule:: mhealthdata.utils
+   :members: find_intervals, xticks_hours, xticks_dates

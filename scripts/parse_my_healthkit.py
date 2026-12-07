@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Apple Health export -> minute-wise npz files.
 
-Uses the mhealthdata package installed in this Python environment.
-
-    python scripts/parse_my_healthkit.py -i ~/Downloads/export.zip -o ~/out
+example: python scripts/parse_my_healthkit.py -i export.zip -o out
 """
 
 import argparse
@@ -26,10 +24,10 @@ def parser():
     p.add_argument("-i", "--input", required=True, help="export zip, or a folder that holds one")
     p.add_argument("-o", "--output", required=True, help="folder for the npz files")
     p.add_argument("-l", "--localize", action="store_true",
-                   help="put every track on local time; unknown days take the nearest observed offset")
+                   help="put every track on local time; unknown days take the nearest observed offset (default: off)")
     p.add_argument("-u", "--usetzfromfile",
-                   help="time-zone file (motionscope_locations_v1 JSON); replaces the offset on each day it covers")
-    p.add_argument("-q", "--quiet", action="store_true", help="hide the Apple Health progress bar")
+                   help="time-zone file (motionscope_locations_v1 JSON); replaces the offset on each day it covers (default: none)")
+    p.add_argument("-q", "--quiet", action="store_true", help="hide the progress bar (default: off)")
     return p
 
 

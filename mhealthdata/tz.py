@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Daily time-zone track and shift to local time (PLAN §3h).
+Daily time-zone track and shift to local time.
 
 Every npz carries:
 

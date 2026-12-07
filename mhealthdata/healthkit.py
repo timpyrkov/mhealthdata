@@ -459,7 +459,7 @@ def classify_sources(sources, device_map=None):
     """
     Assign each source entry a device class and a device file name.
 
-    Rules, first match wins (PLAN §3c):
+    Rules, first match wins:
 
     1. ``device_map`` override: source name -> class, or -> (class, device name)
     2. known mobile app -> mobapp
@@ -595,7 +595,7 @@ def prepare(hk):
 
 
 # ----------------------------------------------------------------------------
-# Workouts, routes and per-day places (PLAN §3f)
+# Workouts, routes and per-day places
 # ----------------------------------------------------------------------------
 
 def read_routes(path, hk):

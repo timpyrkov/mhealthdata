@@ -60,6 +60,12 @@ Quick start
 	wd.save('~/out')     # same files as the command line
 
 
+Scripts
+-------
+
+A clone of the repository includes ``scripts/*_my_*.py`` for one export, for plotting an npz, and for shifting an npz onto local time. :doc:`scripts` walks through each command. The files are in `scripts/ <https://github.com/timpyrkov/mhealthdata/tree/master/scripts>`_ on GitHub.
+
+
 Data Analysis and Visualization
 -------------------------------
 
