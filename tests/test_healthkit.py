@@ -32,21 +32,21 @@ def sleep(src, start, end, value, tz=None):
 RECORDS = [
     # Two days, everything written at the export offset +0200.
     # 2024-04-10: Madrid; 2024-04-11: Ho Chi Minh (+0700)
-    rec("StepCount", "Pat’s iPhone", "2024-04-10 10:00:00 +0200", "2024-04-10 10:10:00 +0200", 100, PHONE),
-    rec("StepCount", "Pat’s Apple Watch", "2024-04-10 10:00:00 +0200", "2024-04-10 10:10:00 +0200", 120, WATCH),
-    rec("HeartRate", "Pat’s Apple Watch", "2024-04-10 10:05:00 +0200", "2024-04-10 10:05:00 +0200", 80, WATCH, "count/min"),
-    rec("HeartRate", "Pat’s Apple Watch", "2024-04-10 10:05:30 +0200", "2024-04-10 10:05:30 +0200", 90, WATCH, "count/min"),
+    rec("StepCount", "User’s iPhone", "2024-04-10 10:00:00 +0200", "2024-04-10 10:10:00 +0200", 100, PHONE),
+    rec("StepCount", "User’s Apple Watch", "2024-04-10 10:00:00 +0200", "2024-04-10 10:10:00 +0200", 120, WATCH),
+    rec("HeartRate", "User’s Apple Watch", "2024-04-10 10:05:00 +0200", "2024-04-10 10:05:00 +0200", 80, WATCH, "count/min"),
+    rec("HeartRate", "User’s Apple Watch", "2024-04-10 10:05:30 +0200", "2024-04-10 10:05:30 +0200", 90, WATCH, "count/min"),
     rec("HeartRate", "Health Import", "2024-04-10 11:00:00 +0200", "2024-04-10 11:00:00 +0200", 70, WATCH, "count/min"),
     rec("HeartRate", "Health Import", "2024-04-10 12:00:00 +0200", "2024-04-10 12:00:00 +0200", 60, None, "count/min"),
     # night 1 in Madrid: in bed 23:00-07:00 local (21:00-05:00 UTC), deep sleep 01:00-02:00 local
-    sleep("Pat’s Apple Watch", "2024-04-09 23:00:00 +0200", "2024-04-10 07:00:00 +0200", "InBed", tz="Europe/Madrid"),
-    sleep("Pat’s Apple Watch", "2024-04-10 01:00:00 +0200", "2024-04-10 02:00:00 +0200", "AsleepDeep", tz="Europe/Madrid"),
+    sleep("User’s Apple Watch", "2024-04-09 23:00:00 +0200", "2024-04-10 07:00:00 +0200", "InBed", tz="Europe/Madrid"),
+    sleep("User’s Apple Watch", "2024-04-10 01:00:00 +0200", "2024-04-10 02:00:00 +0200", "AsleepDeep", tz="Europe/Madrid"),
     # night 2 in Vietnam: REM 02:00-03:00 local (+0700) = 19:00-20:00 UTC on 04-11
-    sleep("Pat’s Apple Watch", "2024-04-11 21:00:00 +0200", "2024-04-11 22:00:00 +0200", "AsleepREM", tz="Asia/Ho_Chi_Minh"),
+    sleep("User’s Apple Watch", "2024-04-11 21:00:00 +0200", "2024-04-11 22:00:00 +0200", "AsleepREM", tz="Asia/Ho_Chi_Minh"),
     sleep("Sleep++", "2024-04-11 20:00:00 +0200", "2024-04-11 23:00:00 +0200", "Asleep"),
     rec("BodyMass", "Withings", "2024-04-10 08:00:00 +0200", "2024-04-10 08:00:00 +0200", 154.32, None, "lb"),
     rec("Height", "Health", "2020-01-01 08:00:00 +0200", "2020-01-01 08:00:00 +0200", 1.8, None, "m"),
-    rec("ActiveEnergyBurned", "Pat’s Apple Watch", "2024-04-10 10:00:00 +0200", "2024-04-10 10:10:00 +0200", 5, WATCH, "kcal"),
+    rec("ActiveEnergyBurned", "User’s Apple Watch", "2024-04-10 10:00:00 +0200", "2024-04-10 10:10:00 +0200", 5, WATCH, "kcal"),
 ]
 
 
@@ -67,7 +67,7 @@ def make_zip(path, records=RECORDS, xml_name="exportación.xml"):
            'HKCharacteristicTypeIdentifierBiologicalSex="HKBiologicalSexFemale"/>']
     xml += records
     xml += ['<Workout workoutActivityType="HKWorkoutActivityTypeWalking" duration="60" durationUnit="min" '
-            'sourceName="Pat’s Apple Watch" startDate="2024-04-10 18:00:00 +0200" endDate="2024-04-10 19:00:00 +0200">'
+            'sourceName="User’s Apple Watch" startDate="2024-04-10 18:00:00 +0200" endDate="2024-04-10 19:00:00 +0200">'
             '<MetadataEntry key="HKTimeZone" value="Europe/Madrid"/>'
             '<MetadataEntry key="HKWeatherTemperature" value="68 degF"/>'
             '<MetadataEntry key="HKWeatherHumidity" value="6500 %"/>'
@@ -77,8 +77,8 @@ def make_zip(path, records=RECORDS, xml_name="exportación.xml"):
             # older-style workout, two days later, with a GPS route in Ho Chi Minh City, no tag
             '<Workout workoutActivityType="HKWorkoutActivityTypeRunning" duration="1800" durationUnit="s" '
             'totalDistance="5" totalDistanceUnit="km" totalEnergyBurned="300" totalEnergyBurnedUnit="kcal" '
-            'sourceName="Pat’s Apple Watch" startDate="2024-04-13 01:00:00 +0200" endDate="2024-04-13 01:30:00 +0200">'
-            '<WorkoutRoute sourceName="Pat’s Apple Watch"><FileReference path="/workout-routes/route_1.gpx"/>'
+            'sourceName="User’s Apple Watch" startDate="2024-04-13 01:00:00 +0200" endDate="2024-04-13 01:30:00 +0200">'
+            '<WorkoutRoute sourceName="User’s Apple Watch"><FileReference path="/workout-routes/route_1.gpx"/>'
             '</WorkoutRoute></Workout>',
             '</HealthData>']
     name = unicodedata.normalize("NFD", xml_name)       # iOS writes the NFD form
@@ -91,7 +91,7 @@ def make_zip(path, records=RECORDS, xml_name="exportación.xml"):
 
 @pytest.fixture
 def export_zip(tmp_path):
-    d = tmp_path / "in" / "Pat"
+    d = tmp_path / "in" / "User"
     d.mkdir(parents=True)
     return make_zip(d / "exportación.zip")
 
@@ -120,9 +120,9 @@ def test_parse(export_zip):
 def test_classify(export_zip):
     hk = parse_export(export_zip)
     c = {(s["source"], s["model"]): (s["cls"], s["dev"]) for s in classify_sources(hk.sources)}
-    assert c[("Pat’s iPhone", "iPhone")] == ("mobile", "iPhone")
-    assert c[("Pat’s Apple Watch", "Watch")] == ("wearable", "Apple_Watch")
-    assert c[("Pat’s Apple Watch", "")] == ("wearable", "Apple_Watch")      # sleep without model: same name
+    assert c[("User’s iPhone", "iPhone")] == ("mobile", "iPhone")
+    assert c[("User’s Apple Watch", "Watch")] == ("wearable", "Apple_Watch")
+    assert c[("User’s Apple Watch", "")] == ("wearable", "Apple_Watch")      # sleep without model: same name
     assert c[("Health Import", "Watch")] == ("wearable", "Apple_Watch")
     assert c[("Health Import", "")] == ("mobapp", "Health_Import")
     assert c[("Sleep++", "")] == ("mobapp", "Sleep++")
@@ -134,7 +134,7 @@ def test_classify(export_zip):
 def test_process(export_zip, tmp_path):
     out = tmp_path / "out"
     run = process(export_zip, out)
-    assert run["user"] == "Pat"
+    assert run["user"] == "User"
     for g in ("All", "Mobile", "Wearable", "Mobapp", "iPhone", "Apple_Watch", "Sleep++", "Withings"):
         assert (out / f"{g}.npz").exists(), g
     ref = None
