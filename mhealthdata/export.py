@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-Platform-neutral writer: parsed export -> npz files, csv files and run.json.
+Platform-neutral writer: parsed export -> npz files.
 
-A parsed export (HealthKit, Samsung, Fitbit) provides:
+A parsed export (HealthKit, Samsung, Fitbit, Google Health) provides:
 
-- ``platform``: "healthkit", "samsung", "fitbit"
+- ``platform``: "healthkit", "samsung", "fitbit", "googlehealth"
 - ``records``: track -> dict of numpy columns ``t0``, ``t1`` (int64 seconds), ``value``, ``src``
   for tracks steps, sleep, bpm, rhr, hrv, weight (and height)
 - ``clocks``: track -> "UTC" or "Local" (the clock of ``t0``/``t1`` for minute tracks)
@@ -15,7 +15,6 @@ A parsed export (HealthKit, Samsung, Fitbit) provides:
 """
 
 import os
-import csv
 import json
 import time
 import datetime as dt
@@ -23,16 +22,16 @@ import datetime as dt
 import numpy as np
 
 from mhealthdata import grid, tz as tzm
+from mhealthdata.tz_fix import FAR, STAMP_SRC, timestamp_offsets, tz_fix
 
 MINUTE_TRACKS = ("steps", "sleep", "bpm")
 DAILY_TRACKS = ("weight", "rhr", "hrv")
-GROUPS = ("all", "mobile", "wearable", "mobapp")
-
-WORKOUT_COLUMNS = ["start_utc", "end_utc", "start_local", "end_local", "tz_offset_min", "tz_src", "tz_name",
-                   "type", "duration_min", "distance_m", "calories_kcal", "altitude_gain_m", "avg_hr", "max_hr",
-                   "indoor", "temperature_c", "humidity_pct", "source", "device_class", "has_route",
-                   "country", "city"]
-LOCATION_COLUMNS = ["date", "tz_offset_min", "tz_src", "tz_name", "country", "city", "place_src"]
+GROUPS = ("All", "Mobile", "Wearable", "Mobapp")
+# Order of arrays inside every npz. A track is omitted when that device has none.
+# metadata is one JSON string. workout is minutes past local midnight, -1 = no workout that day.
+NPZ_KEYS = ("idate", "steps", "sleep", "bpm", "rhr", "hrv", "weight", "workout", "location", "tz", "tz_src", "metadata")
+_WALK = {"walk", "walking"}
+META_FIELDS = ("platform", "device", "steps_clock", "sleep_clock", "bpm_clock", "dob", "sex", "height_cm")
 
 
 def load_device_map(device_map):
@@ -43,9 +42,14 @@ def load_device_map(device_map):
     return device_map or {}
 
 
-def build_arrays(ex, tz_file=None, tz_file_override=False, names=None):
+def build_arrays(ex, tz_file=None, names=None):
     """
     Day grid, daily tz track and a lazy generator of npz dicts (one per group and device).
+
+    Time zone is finished here, before any ``-l`` / ``localize`` shift: record
+    evidence, then ``tz_fix`` for Fitbit and Samsung, then a user tz file if one
+    was passed. The minute grids in the yielded dicts are still on the export
+    clocks.
 
     ``names`` (optional) limits the generator to these groups/devices; ``info["devices"]``
     always lists every available name.
@@ -53,8 +57,8 @@ def build_arrays(ex, tz_file=None, tz_file_override=False, names=None):
     Returns
     -------
     (generator, dict)
-        ``(name, data)`` pairs, and an info dict for ``run.json`` (key ``_tz`` holds
-        ``(idate, tz, tz_src)`` and must be popped before writing).
+        ``(name, data)`` pairs, and an info dict (key ``_tz`` holds ``(idate, tz, tz_src)``
+        and must be popped before returning the summary).
     """
     info = {"warnings": list(ex.warnings)}
     t0 = [ex.records[k]["t0"] for k in MINUTE_TRACKS if len(ex.records[k]["t0"])]
@@ -71,8 +75,9 @@ def build_arrays(ex, tz_file=None, tz_file_override=False, names=None):
     tz, tz_src = tzm.empty_tz(len(idate))
     for kind, values in ex.tz_evidence:
         tzm.set_evidence(tz, tz_src, idate, values, kind)
+    _impute_tz(ex, idate, tz, tz_src)
     if tz_file is not None:
-        tzm.set_evidence(tz, tz_src, idate, tzm.load_tz_file(tz_file, idate), "file", override=tz_file_override)
+        tzm.set_evidence(tz, tz_src, idate, tzm.load_tz_file(tz_file, idate), "file", override=True)
     info["tz_days_by_source"] = {k: int((tz_src == v).sum()) for k, v in tzm.TZ_SRC.items()}
     info["_tz"] = (idate, tz.copy(), tz_src.copy())
 
@@ -83,65 +88,269 @@ def build_arrays(ex, tz_file=None, tz_file_override=False, names=None):
 
     cls = np.array([s["cls"] for s in ex.sources] or [""], dtype=object)
     dev = np.array([s["dev"] for s in ex.sources] or [""], dtype=object)
-    selections = {"all": cls != "skip"}
+    selections = {GROUPS[0]: cls != "skip"}
     for g in GROUPS[1:]:
-        selections[g] = cls == g
+        selections[g] = cls == g.lower()
     for d in sorted(set(dev[cls != "skip"]) - {""}):
         d2 = d + "_device" if d in selections else d
         if d2 != d:
             info["warnings"].append(f"device {d} renamed {d2} (clashes with a group name)")
         selections[d2] = (dev == d) & (cls != "skip")
 
-    info["devices"] = list(selections)
     if names is not None:
         unknown = [n for n in names if n not in selections]
         if unknown:
             raise KeyError(f"unknown device {unknown}; available: {list(selections)}")
+
+    rows = ex.workout_rows(idate, tz, tz_src) if ex.workout_rows else []
+    info["devices"] = [n for n, sel in selections.items() if _keep(ex, sel, n, rows)]
+    if names is not None:
         selections = {n: selections[n] for n in names}
+    common = {"idate": idate, "tz": tz, "tz_src": tz_src,
+              "location": _location_array(ex, idate, tz, tz_src, tz_file)}
+    return _iter_arrays(ex, selections, common, idate, rows, force=names is not None), info
 
+
+def metadata_json(fields):
+    """
+    One JSON object. A key is included only when its value is non-empty.
+    ``height_cm`` is omitted when missing, so the text stays strict JSON (no NaN).
+    """
+    meta = {}
+    for k in META_FIELDS:
+        v = fields.get(k)
+        if v is None or v == "":
+            continue
+        if k == "height_cm":
+            v = float(v)
+            if v != v:
+                continue
+        meta[k] = v
+    return np.str_(json.dumps(meta, ensure_ascii=False))
+
+
+def _is_walk(typ):
+    return str(typ or "").strip().lower() in _WALK
+
+
+def _accept_workout(name, row):
+    cls = row.get("device_class") or ""
+    dev = row.get("device") or ""
+    if cls == "skip":
+        return False
+    if name == GROUPS[0]:
+        return True
+    if name in GROUPS:
+        return cls == name.lower()
+    return dev == name or dev + "_device" == name
+
+
+def _workout_minute(row):
+    """Local start (or UTC if local is unknown) -> (day ordinal, minute past midnight)."""
+    text = row.get("start_local") or row.get("start_utc") or ""
+    if len(text) < 16:
+        return None
+    day = dt.date.fromisoformat(text[:10]).toordinal()
+    return day, int(text[11:13]) * 60 + int(text[14:16])
+
+
+def _has_values(ex, sel):
+    for k in MINUTE_TRACKS + DAILY_TRACKS:
+        r = ex.records[k]
+        if len(r["src"]) == 0:
+            continue
+        m = sel[r["src"]]
+        if m.any() and np.any(r["value"][m] > 0):
+            return True
+    return False
+
+
+def _has_workout(rows, name):
+    for row in rows:
+        if _is_walk(row.get("type")) or not _accept_workout(name, row):
+            continue
+        if _workout_minute(row) is not None:
+            return True
+    return False
+
+
+def _keep(ex, sel, name, rows):
+    return _has_values(ex, sel) or _has_workout(rows, name)
+
+
+def _minute_present(ex, sel):
+    """True when this source mask has steps, sleep, or heart rate."""
+    if len(sel) == 0:
+        return False
+    for key in MINUTE_TRACKS:
+        record = ex.records[key]
+        if len(record["src"]) == 0:
+            continue
+        chosen = sel[record["src"]]
+        if chosen.any() and np.any(record["value"][chosen] > 0):
+            return True
+    return False
+
+
+def _tz_source(ex):
+    """Wearable when that group has a minute track, otherwise All. None when neither does."""
+    classes = np.array([s.get("cls", "") for s in ex.sources] or [""], dtype=object)
+    wearable = classes == "wearable"
+    if _minute_present(ex, wearable):
+        return wearable
+    everyone = classes != "skip"
+    if _minute_present(ex, everyone):
+        return everyone
+    return None
+
+
+def _render_minutes(ex, sel, idate):
+    """Minute grids for the tracks this selection actually has."""
+    out = {}
+    for key in MINUTE_TRACKS:
+        record = ex.records[key]
+        chosen = sel[record["src"]] if len(record["src"]) else np.zeros(0, bool)
+        values = grid.to_uint8(grid.render(
+            key, record["t0"][chosen], record["t1"][chosen], record["value"][chosen],
+            record["src"][chosen], idate))
+        if (values > 0).any():
+            out[key] = values
+    return out
+
+
+def _impute_tz(ex, idate, tz, tz_src):
+    """Fill missing daily offsets on Fitbit and Samsung. Timestamps stay unless the searches are much surer."""
+    if getattr(ex, "platform", None) not in ("fitbit", "samsung"):
+        return
+    sel = _tz_source(ex)
+    if sel is None:
+        return
+    tracks = _render_minutes(ex, sel, idate)
+    if not tracks:
+        return
+    clocks = ex.clocks
+    hat, _ = tz_fix(
+        tracks.get("steps"), tracks.get("sleep"), tracks.get("bpm"),
+        clocks.get("steps"), clocks.get("sleep"), clocks.get("bpm"),
+        timestamp_offsets(tz, tz_src),
+    )
+    for i, value in enumerate(hat):
+        if not np.isfinite(value):
+            continue
+        minutes = int(np.rint(value))
+        stamped = int(tz[i]) != tzm.TZ_NONE and int(tz_src[i]) in STAMP_SRC
+        if stamped and abs(minutes - int(tz[i])) <= FAR:
+            continue
+        tz[i] = minutes
+        tz_src[i] = tzm.TZ_SRC["aligned"]
+
+
+def _workout_array(rows, name, idate):
+    """(N,) int16 minutes past midnight. -1 = no kept workout. None if the device has none at all."""
+    n = len(idate)
+    i0 = int(idate[0])
+    x = np.full(n, -1, np.int16)
+    hit = False
+    for row in rows:
+        if _is_walk(row.get("type")) or not _accept_workout(name, row):
+            continue
+        when = _workout_minute(row)
+        if when is None:
+            continue
+        day, minute = when
+        i = day - i0
+        if 0 <= i < n and (x[i] < 0 or minute < int(x[i])):
+            x[i] = minute
+            hit = True
+    return x if hit else None
+
+
+def _zone_name(name):
+    """A zone written like ``Europe/Madrid``. Anything else, including a blank, is dropped."""
+    name = str(name or "").strip()
+    if "/" not in name or tzm.zone(name) is None:
+        return ""
+    return name
+
+
+def _location_array(ex, idate, tz, tz_src, tz_file):
+    """(N,) unicode zone names. ``""`` = no place that day. None if the export has none."""
+    if not getattr(ex, "day_places", None):
+        return None
+    places = ex.day_places(idate, tz, tz_src, tz_file) or {}
+    out = np.full(len(idate), "", dtype="U64")
+    hit = False
+    for i, place in places.items():
+        name = _zone_name(place[0] if place else "")
+        if name and 0 <= int(i) < len(out):
+            out[int(i)] = name
+            hit = True
+    return out if hit else None
+
+
+def _iter_arrays(ex, selections, common, idate, rows, force=False):
     u = ex.userdata
-    common = {
-        "idate": idate,
-        "tz": tz,
-        "tz_src": tz_src,
-        "platform": np.str_(ex.platform),
-        "dob": np.str_(u.get("dob") or ""),
-        "sex": np.str_(u.get("sex") or ""),
-        "height_cm": np.float32(u["height_cm"]) if u.get("height_cm") else np.float32(np.nan),
-    }
-    return _iter_arrays(ex, selections, common, idate, force=names is not None), info
-
-
-def _iter_arrays(ex, selections, common, idate, force=False):
+    tz, tz_src = common["tz"], common["tz_src"]
+    known_tz = bool((tz != tzm.TZ_NONE).any())
     for name, sel in selections.items():
-        data = dict(common)
-        data["device"] = np.str_(name)
-        has = False
+        if not force and not _keep(ex, sel, name, rows):
+            continue
+        rendered = {}
         for k in MINUTE_TRACKS:
             r = ex.records[k]
             m = sel[r["src"]] if len(r["src"]) else np.zeros(0, bool)
             x = grid.render(k, r["t0"][m], r["t1"][m], r["value"][m], r["src"][m], idate)
-            data[k] = grid.to_uint8(x)
-            data[k + "_clock"] = np.str_(ex.clocks.get(k, "UTC"))
-            has |= bool(m.any())
+            rendered[k] = grid.to_uint8(x)
         for k in DAILY_TRACKS:
             r = ex.records[k]
             m = sel[r["src"]] if len(r["src"]) else np.zeros(0, bool)
-            data[k] = grid.to_uint8(grid.daily(r["t0"][m], r["value"][m], idate))
-            has |= bool(m.any())
-        if has or force or name in GROUPS:
+            rendered[k] = grid.to_uint8(grid.daily(r["t0"][m], r["value"][m], idate))
+        data = {"idate": common["idate"]}
+        for k in ("steps", "sleep", "bpm", "rhr", "hrv", "weight"):
+            if (rendered[k] > 0).any():
+                data[k] = rendered[k]
+        workout = _workout_array(rows, name, idate)
+        if workout is not None:
+            data["workout"] = workout
+        if common.get("location") is not None:
+            data["location"] = common["location"]
+        if known_tz:
+            data["tz"] = tz
+            data["tz_src"] = tz_src
+        fields = {
+            "platform": ex.platform,
+            "device": name,
+            "dob": u.get("dob") or "",
+            "sex": u.get("sex") or "",
+            "height_cm": u.get("height_cm"),
+        }
+        for k in MINUTE_TRACKS:
+            if k in data:
+                fields[k + "_clock"] = ex.clocks.get(k, "UTC")
+        data["metadata"] = metadata_json(fields)
+        if force or any(k in data for k in ("steps", "sleep", "bpm", "rhr", "hrv", "weight", "workout")):
             yield name, data
 
 
-def write(ex, path, out_dir, user=None, localize=False, tz_file=None, tz_file_override=False, t_parse=None):
+def save_npz(path, data):
     """
-    Write ``all/mobile/wearable/mobapp/<Device>.npz``, ``userdata.json``, ``weight.csv``,
-    ``workouts.csv``, ``locations.csv`` and ``run.json`` into ``out_dir``.
+    Write ``data`` to a compressed ``.npz``. ``idate`` is the first array in the
+    archive; every other key stays in its current order. Values are unchanged.
+    """
+    items = [(k, v) for k, v in data.items() if k != "idate"]
+    if "idate" in data:
+        items.insert(0, ("idate", data["idate"]))
+    np.savez_compressed(path, **dict(items))
+
+
+def write(ex, path, out_dir, user=None, localize=False, tz_file=None, t_parse=None):
+    """
+    Write one ``.npz`` per group and device into ``out_dir``. Nothing else is written.
 
     Returns
     -------
     dict
-        Contents of ``run.json``.
+        A summary of the run (not written to disk).
     """
     import mhealthdata
     tstart = time.time() - (t_parse or 0)
@@ -150,53 +359,22 @@ def write(ex, path, out_dir, user=None, localize=False, tz_file=None, tz_file_ov
         p = str(path).rstrip("/")
         user = os.path.basename(os.path.dirname(p) if os.path.isfile(p) else p)
 
-    arrays, info = build_arrays(ex, tz_file, tz_file_override)
-    idate, tz0, tz_src0 = info.pop("_tz")
+    arrays, info = build_arrays(ex, tz_file)
+    info.pop("_tz")
     info.pop("devices")
     os.makedirs(out_dir, exist_ok=True)
     files = []
     tz_after = None
     for name, data in arrays:
+        # build_arrays has already run tz_fix. -l only shifts UTC tracks by that tz.
         if localize:
-            data = tzm.localize(data, tz_file=tz_file, tz_file_override=tz_file_override)
-            if name == "all":
+            data = tzm.localize(data, tz_file=tz_file)
+            if name == GROUPS[0]:
                 tz_after = {k: int((data["tz_src"] == v).sum()) for k, v in tzm.TZ_SRC.items()}
         fname = name + ".npz"
-        np.savez_compressed(os.path.join(out_dir, fname), **data)
+        save_npz(os.path.join(out_dir, fname), data)
         files.append(fname)
         del data
-
-    u = dict(ex.userdata, user=user)
-    keys = ("source", "device", "manufacturer", "model", "cls", "dev", "rule", "n")
-    u["sources"] = [{k: s[k] for k in keys if k in s}
-                    for s in sorted(ex.sources, key=lambda s: -sum(s.get("n", {}).values()))]
-    with open(os.path.join(out_dir, "userdata.json"), "w", encoding="utf-8") as f:
-        json.dump(u, f, indent=1, ensure_ascii=False, default=str)
-
-    # full weight history, whatever the grid
-    w = ex.records["weight"]
-    order = np.argsort(w["t0"], kind="stable")
-    with open(os.path.join(out_dir, "weight.csv"), "w", newline="", encoding="utf-8") as f:
-        wr = csv.writer(f, lineterminator="\n")
-        wr.writerow(["time_utc", "weight_kg", "source", "class"])
-        for i in order:
-            s = ex.sources[w["src"][i]]
-            wr.writerow([str(np.datetime64(int(w["t0"][i]), "s")).replace("T", " "),
-                         f'{w["value"][i]:.2f}', s["source"], s["cls"]])
-
-    # workouts and places, on the same tz as the npz files
-    tz1, tz_src1 = tz0, tz_src0
-    if localize:
-        if tz_file is not None:
-            tzm.set_evidence(tz1, tz_src1, idate, tzm.load_tz_file(tz_file, idate), "file",
-                             override=tz_file_override)
-        tz1, tz_src1 = tzm.fill_nearest(tz1, tz_src1)
-    rows = ex.workout_rows(idate, tz1, tz_src1) if ex.workout_rows else []
-    write_csv(os.path.join(out_dir, "workouts.csv"), rows, WORKOUT_COLUMNS)
-    place = ex.day_places(idate, tz1, tz_src1, tz_file) if ex.day_places else {}
-    write_csv(os.path.join(out_dir, "locations.csv"),
-              location_rows(idate, tz1, tz_src1, place, guess=localize), LOCATION_COLUMNS)
-    files += ["userdata.json", "weight.csv", "workouts.csv", "locations.csv", "run.json"]
 
     run = {
         "mhealthdata": mhealthdata.__version__,
@@ -218,8 +396,6 @@ def write(ex, path, out_dir, user=None, localize=False, tz_file=None, tz_file_ov
     run.update(info)
     if localize:
         run["tz_days_by_source_after_localize"] = tz_after
-    with open(os.path.join(out_dir, "run.json"), "w", encoding="utf-8") as f:
-        json.dump(run, f, indent=1, ensure_ascii=False, default=str)
     return run
 
 
@@ -232,41 +408,3 @@ def peak_rss_mb():
         return None
     r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return round(r / 2 ** 20 if sys.platform == "darwin" else r / 2 ** 10)
-
-
-def write_csv(fname, rows, columns):
-    with open(fname, "w", newline="", encoding="utf-8") as f:
-        wr = csv.DictWriter(f, fieldnames=columns, extrasaction="ignore", lineterminator="\n")
-        wr.writeheader()
-        wr.writerows(rows)
-
-
-def location_rows(idate, tz, tz_src, place, guess=False):
-    """
-    One row per grid day. ``place``: {row: (tz_name, country, city, source)}. With ``guess``, days
-    without a place copy the nearest observed one and get ``place_src = guessed``.
-    """
-    names = {v: k for k, v in tzm.TZ_SRC.items()}
-    n = len(idate)
-    near = None
-    if guess and place:
-        known = np.zeros(n, bool)
-        known[list(place)] = True
-        near = tzm.nearest_known(known)
-    rows = []
-    for i in range(n):
-        p, ps = place.get(i), None
-        if p is not None:
-            ps = p[3]
-        elif near is not None:
-            p, ps = place[int(near[i])], "guessed"
-        rows.append({
-            "date": dt.date.fromordinal(int(idate[i])).isoformat(),
-            "tz_offset_min": "" if np.isnan(tz[i]) else int(tz[i]),
-            "tz_src": names[int(tz_src[i])],
-            "tz_name": (p[0] or "") if p else "",
-            "country": (p[1] or "") if p else "",
-            "city": (p[2] or "") if p else "",
-            "place_src": ps or "",
-        })
-    return rows

@@ -9,7 +9,7 @@ Clocks (PLAN §4):
 
 Time zone per night (``tz_src = aligned``): the shift that puts the night's sleep (local
 clock) over the quiet, low-heart-rate period of the same tracker's UTC data. Nights where
-no shift clearly wins stay unknown (NaN).
+no shift clearly wins stay unknown (``tz = -1``).
 
 All records come from one tracker: device class ``wearable``, device file ``Fitbit``.
 """
@@ -21,8 +21,8 @@ from collections import Counter
 
 import numpy as np
 
+from mhealthdata.parsers import Archive
 from mhealthdata.healthkit import HealthkitExport
-from mhealthdata.samsung import Archive
 
 SLEEP_LEVELS = {"wake": 1, "awake": 1, "restless": 4, "asleep": 6, "light": 5, "deep": 7, "rem": 3, "unknown": 2}
 EPOCH_ORD = 719163
@@ -370,7 +370,7 @@ def prepare(ex):
         for w in ex.workouts:
             tl, te = w["t_local"], w["t_local"] + int(w["duration_s"])
             i = tl // 86400 + EPOCH_ORD - int(idate[0])
-            off = int(tz[i]) if 0 <= i < len(tz) and not np.isnan(tz[i]) else None
+            off = int(tz[i]) if 0 <= i < len(tz) and tz[i] != tzm.TZ_NONE else None
             rows.append({
                 "start_local": fmt(tl), "end_local": fmt(te),
                 "start_utc": fmt(tl - off * 60) if off is not None else "",
@@ -381,7 +381,7 @@ def prepare(ex):
                 "distance_m": "" if w["distance_m"] is None else round(w["distance_m"], 1),
                 "calories_kcal": "" if w["calories_kcal"] is None else w["calories_kcal"],
                 "avg_hr": "" if w["avg_hr"] is None else w["avg_hr"],
-                "source": "Fitbit", "device_class": "wearable", "has_route": "no",
+                "source": "Fitbit", "device": "Fitbit", "device_class": "wearable", "has_route": "no",
             })
         rows.sort(key=lambda x: x["start_local"])
         return rows
@@ -390,8 +390,7 @@ def prepare(ex):
     ex.day_places = None
 
 
-def process(path, out_dir, user=None, localize=False, tz_file=None, tz_file_override=False, **kw):
+def process(path, out_dir, user=None, localize=False, tz_file=None, **kw):
     """Fitbit export -> ``out_dir`` (same files as HealthKit)."""
-    from mhealthdata.loaders import FitbitLoader
-    return FitbitLoader(path).save(out_dir, user=user, localize=localize, tz_file=tz_file,
-                                 tz_file_override=tz_file_override)
+    from mhealthdata.parsers import FitbitLoader
+    return FitbitLoader(path).save(out_dir, user=user, localize=localize, tz_file=tz_file)

@@ -20,14 +20,16 @@ dependencies = [
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering",
 ]
 
 [project.optional-dependencies]
 # offline GPS -> time zone and GPS -> country/city for workout routes
 geo = ["timezonefinder", "reverse_geocoder"]
-# the deprecated 0.1 pandas loaders in mhealthdata.legacy
-legacy = ["matplotlib", "pytz"]
 test = ["pytest"]
 
 [project.scripts]

@@ -15,7 +15,7 @@ For example, a study `Pyrkov T.V. et al., Nat Comms 12, 2765 (2021) <https://www
 
 Features
 --------
-- Reads the data exports of ``Apple Health``, ``Samsung Health`` and ``Fitbit`` straight from the zip
+- Reads the data exports of ``Apple Health``, ``Samsung Health``, ``Fitbit`` and ``Google Health`` straight from the zip
 - Streams the XML, so a 2.4 GB Apple Health export fits in under 1 GB of RAM
 - Resamples to per-minute and per-day numpy arrays on one week-aligned day grid:
 
@@ -25,7 +25,7 @@ Features
 - Device-centric: arrays for all devices, for phones, for wearables, for apps, and for each device
 - Every track says whether it is on ``UTC`` or ``Local`` time; a daily ``tz`` track gives the offset and its source;
   ``localize`` puts everything on local time
-- Workouts (``workouts.csv``) and per-day country/city (``locations.csv``), never raw coordinates
+- Workouts and a daily zone name (``Europe/Madrid``) inside the npz, never raw coordinates
 
 
 Installation
@@ -45,17 +45,18 @@ Quick start
 	python -m mhealthdata healthkit ~/Downloads/export.zip ~/out
 	python -m mhealthdata samsung ~/Downloads/samsunghealth_user_20240720120000.zip ~/out
 	python -m mhealthdata fitbit ~/Downloads/MyFitbitData.zip ~/out -l
+	python -m mhealthdata googlehealth ~/Downloads/takeout.zip ~/out -l
 
-``-l`` puts every track on local time. The output folder holds ``all.npz``, ``mobile.npz``, ``wearable.npz``,
-``mobapp.npz``, one npz per device, ``userdata.json``, ``weight.csv``, ``workouts.csv``, ``locations.csv`` and ``run.json``.
+``-l`` puts every track on local time. The output folder holds only ``.npz`` files: ``All.npz``, ``Mobile.npz``,
+``Wearable.npz``, ``Mobapp.npz``, and one npz per device.
 
 **Python**::
 
 	import mhealthdata
 
-	wd = mhealthdata.load('~/Downloads/export.zip')   # or HealthkitLoader / ShealthLoader / FitbitLoader
-	print(wd.devices)    # ['all', 'mobile', 'wearable', 'mobapp', 'iPhone', 'Apple_Watch', ...]
-	data = wd.get_device_data('wearable', localize=True)
+	wd = mhealthdata.HealthkitLoader('~/Downloads/export.zip')   # or ShealthLoader / FitbitLoader / GoogleHealthLoader
+	print(wd.devices)    # ['All', 'Mobile', 'Wearable', 'Mobapp', 'iPhone', 'Apple_Watch', ...]
+	data = wd.get_device_data('Wearable', localize=True)
 	wd.save('~/out')     # same files as the command line
 
 
@@ -71,20 +72,23 @@ Data Analysis and Visualization
 
 **Plot one day of data**::
 
+	import json
 	import matplotlib.pyplot as plt
 
+	meta = json.loads(str(data['metadata']))
 	i = 9 # Day 10 has index 9
 	plt.figure(figsize=(12,6), facecolor='white')
 	plt.title(f'Date {dates[i]}')
 	for k in ['sleep', 'bpm', 'steps']:
-		plt.plot(data[k][i], label=f'{k} ({data[k + "_clock"]})')
+		plt.plot(data[k][i], label=f'{k} ({meta[k + "_clock"]})')
 	plt.legend()
 	plt.show()
 
 - Zero values indicate missing data (also not walking and not sleeping for ``steps`` and ``sleep``)
 - The day grid is padded to full weeks (Monday through Sunday), so some days at the beginning and at the end may be empty
-- ``steps_clock``, ``sleep_clock`` and ``bpm_clock`` are ``"UTC"`` or ``"Local"``; ``tz`` is the local - UTC offset in
-  minutes per day (NaN = unknown) and ``tz_src`` says where it came from
+- ``metadata`` is a JSON string. Its clock labels are ``"UTC"`` or ``"Local"``; ``tz`` is the local - UTC offset in
+  minutes per day (-1 = unknown) and ``tz_src`` says where it came from. ``location`` is a zone name per day
+  (``Europe/Madrid``), or ``""`` when that day has none
 
 **Data correlations**::
 
@@ -100,5 +104,25 @@ Data Analysis and Visualization
 
 - Missing data are a real problem in wearable data analysis
 - A study `Pyrkov T.V. et al., Nat Comms 12, 2765 (2021) <https://www.nature.com/articles/s41467-021-23014-1>`_ shows high consistency of recovery rates in quite different biological signals - physical activity measured by consumer wearable devices and laboratory blood cell counts. The typical recovery time is 1-2 weeks. The finding suggests it may be safe to use averaging windows or impute data gaps of several day length (though both affect noise and correlation and therefore should be used with caution).
+
+
+Time zones
+----------
+
+- **Apple Health.** Steps, sleep, and bpm are UTC. The daily offset comes from time-zone tags on records, workout GPS, and the export's own offset.
+- **Samsung Health.** Steps are local. Sleep and bpm are UTC. The offset is stamped on the records. Days still empty are filled from steps, sleep, and heart rate.
+- **Fitbit.** Steps and bpm are UTC. Sleep is local. Each night is lined up with steps and heart rate, and that search also fills days the night alignment left blank.
+- **Google Health.** Steps, sleep, and bpm are UTC. The offset is stamped on sleep stages and exercises. Workout GPS fills days the stamp missed. Older sleep sessions stamped ``+00:00`` keep a local clock face; those times are shifted with a nearby stamp and then stored as UTC.
+
+The arrays keep that clock unless you pass ``-l`` or ``localize=True``. ``tz`` is -1 on a day with no evidence. Localizing moves every track to local time; a day that is still unknown takes the nearest observed offset and ``tz_src`` 7 (guessed). ``-u`` / ``--usetzfromfile`` replaces the offset on every day the file covers.
+
+
+Upgrading from 0.1
+------------------
+
+- ``HealthkitLoader``, ``ShealthLoader``, and ``FitbitLoader`` keep their names. ``GoogleHealthLoader`` is new. Pass the export zip, or a folder that holds it. There is no ``load()``, no ``.df``, and no ``dataframes``.
+- Device names are ``All``, ``Mobile``, ``Wearable``, ``Mobapp``, then one name per device. The old lowercase ``all`` / ``wearable`` keys are gone.
+- Arrays stay on the export's own clock unless you pass ``-l`` or ``localize=True``. ``tz`` is int16 minutes, local minus UTC, and -1 on an unknown day. ``tz_src`` says where that value came from.
+- ``mhealthdata[legacy]`` is no longer an install extra.
 
 

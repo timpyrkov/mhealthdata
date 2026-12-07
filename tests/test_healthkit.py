@@ -135,21 +135,28 @@ def test_process(export_zip, tmp_path):
     out = tmp_path / "out"
     run = process(export_zip, out)
     assert run["user"] == "Tim"
-    for g in ("all", "mobile", "wearable", "mobapp", "iPhone", "Apple_Watch", "Sleep++", "Withings"):
+    for g in ("All", "Mobile", "Wearable", "Mobapp", "iPhone", "Apple_Watch", "Sleep++", "Withings"):
         assert (out / f"{g}.npz").exists(), g
     ref = None
     for f in out.glob("*.npz"):
         d = np.load(f)
         assert len(d["idate"]) % 7 == 0
-        assert dt.date.fromordinal(int(d["idate"][0])).weekday() == 0
+        assert dt.date.fromordinal(int(d["idate"][0])).weekday() == 0   # Monday
+        assert dt.date.fromordinal(int(d["idate"][-1])).weekday() == 6  # Sunday
         ref = d["idate"] if ref is None else ref
         assert np.array_equal(ref, d["idate"])
-        assert str(d["steps_clock"]) == "UTC" and str(d["sleep_clock"]) == "UTC" and str(d["bpm_clock"]) == "UTC"
-    a = np.load(out / "all.npz")
+        meta = json.loads(str(d["metadata"]))
+        for k in ("steps", "sleep", "bpm"):
+            if k in d.files:
+                assert meta[k + "_clock"] == "UTC"
+        order = ["idate", "steps", "sleep", "bpm", "rhr", "hrv", "weight", "workout", "location",
+                 "tz", "tz_src", "metadata"]
+        assert list(d.files) == [k for k in order if k in d.files]
+    a = np.load(out / "All.npz")
     i = int(np.flatnonzero(a["idate"] == ordinal(2024, 4, 10))[0])
     # steps: max of iPhone (100) and Watch (120), not the sum
     assert a["steps"][i].sum() == 120
-    assert np.load(out / "mobile.npz")["steps"][i].sum() == 100
+    assert np.load(out / "Mobile.npz")["steps"][i].sum() == 100
     # bpm: 80 and 90 in the same minute -> mean 85, at 08:05 UTC
     assert a["bpm"][i, 8 * 60 + 5] == 85
     # sleep: deep wins over in-bed; in bed until 05:00 UTC
@@ -158,25 +165,30 @@ def test_process(export_zip, tmp_path):
     assert a["sleep"][i, 30] == 2
     assert a["sleep"][i, 4 * 60 + 59] == 2 and a["sleep"][i, 5 * 60] == 0
     assert a["weight"][i] == 70
-    # tz: tag on both days, NaN elsewhere
+    assert a["workout"].dtype == np.int16 and int((a["workout"] >= 0).sum()) == 1
+    assert a["location"].dtype.kind == "U"
+    assert a["location"][i - 1] == "Europe/Madrid" and a["location"][i] == "Europe/Madrid"
+    assert a["location"][i + 1] == "Asia/Ho_Chi_Minh" and a["location"][i + 3] == ""
+    # tz: tag on both days, -1 elsewhere
+    assert a["tz"].dtype == np.int16
     assert a["tz"][i] == 120 and a["tz_src"][i] == tzm.TZ_SRC["tag"]
     assert a["tz"][i + 1] == 420
-    assert np.isnan(a["tz"][i + 3]) and a["tz_src"][i + 3] == 0     # 04-12 has the GPS route
-    assert str(a["dob"]) == "1980-01-02" and float(a["height_cm"]) == pytest.approx(180)
-    u = json.load(open(out / "userdata.json", encoding="utf-8"))
-    assert u["user"] == "Tim" and len(u["sources"]) == len(parse_export(export_zip).sources)
-    assert (out / "weight.csv").read_text().count("\n") == 2
+    assert a["tz"][i + 3] == tzm.TZ_NONE and a["tz_src"][i + 3] == 0     # 04-12 has the GPS route
+    meta = json.loads(str(a["metadata"]))
+    assert meta["dob"] == "1980-01-02" and meta["height_cm"] == pytest.approx(180)
+    assert {p.suffix for p in out.iterdir()} == {".npz"}
 
 
 def test_localize(export_zip, tmp_path):
-    from mhealthdata import places
+    from mhealthdata import parsers
     utc = tmp_path / "utc"
     loc = tmp_path / "loc"
     process(export_zip, utc)
     run = process(export_zip, loc, localize=True)
-    a, b = np.load(utc / "all.npz"), np.load(loc / "all.npz")
-    assert all(str(b[k + "_clock"]) == "Local" for k in ("steps", "sleep", "bpm"))
-    assert not np.isnan(b["tz"]).any()
+    a, b = np.load(utc / "All.npz"), np.load(loc / "All.npz")
+    clocks = json.loads(str(b["metadata"]))
+    assert all(clocks[k + "_clock"] == "Local" for k in ("steps", "sleep", "bpm"))
+    assert not (b["tz"] == tzm.TZ_NONE).any()
     assert b["steps"].sum() == a["steps"].sum()
     i = int(np.flatnonzero(b["idate"] == ordinal(2024, 4, 10))[0])
     assert b["steps"][i, 10 * 60: 10 * 60 + 10].sum() == 120        # 10:00 local Madrid
@@ -184,17 +196,17 @@ def test_localize(export_zip, tmp_path):
     assert b["sleep"][i + 2, 2 * 60 + 30] == 3                     # REM 19:30 UTC 04-11 = 02:30 local 04-12
     assert b["tz_src"][i - 2] == tzm.TZ_SRC["guessed"] and b["tz"][i - 2] == 120   # 04-09 itself is tagged (in-bed record)
     assert b["tz_src"][i + 4] == tzm.TZ_SRC["guessed"] and b["tz"][i + 4] == 420
-    assert run["tz_days_by_source_after_localize"]["guessed"] == len(b["idate"]) - 3 - places.gps_available()
+    assert run["tz_days_by_source_after_localize"]["guessed"] == len(b["idate"]) - 3 - parsers.gps_available()
 
 
 def test_fill_nearest_tie_goes_earlier():
-    tz = np.array([np.nan, 60, np.nan, np.nan, 180, np.nan], np.float32)
-    src = np.where(np.isnan(tz), 0, 2).astype(np.uint8)
+    tz = np.array([tzm.TZ_NONE, 60, tzm.TZ_NONE, tzm.TZ_NONE, 180, tzm.TZ_NONE], np.int16)
+    src = np.where(tz == tzm.TZ_NONE, 0, 2).astype(np.uint8)
     f, s = tzm.fill_nearest(tz, src)
     assert f.tolist() == [60, 60, 60, 180, 180, 180]
     assert s.tolist() == [7, 2, 7, 7, 2, 7]
     with pytest.raises(ValueError):
-        tzm.fill_nearest(np.full(3, np.nan, np.float32), np.zeros(3, np.uint8))
+        tzm.fill_nearest(np.full(3, tzm.TZ_NONE, np.int16), np.zeros(3, np.uint8))
 
 
 def test_shift_track_merges_and_skips():
@@ -237,37 +249,22 @@ def test_cli_batch(tmp_path):
         make_zip(root / u / "export.zip", xml_name="export.xml")
     main(["healthkit", str(root), str(tmp_path / "WORK"), "-q", "-l"])
     for u in ("A", "B"):
-        run = json.load(open(tmp_path / "WORK" / u / "run.json"))
-        assert run["user"] == u and run["localized"]
+        folder = tmp_path / "WORK" / u
+        assert {p.suffix for p in folder.iterdir()} == {".npz"}
+        clocks = json.loads(str(np.load(folder / "All.npz")["metadata"]))
+        assert clocks["steps_clock"] == "Local"
 
 
 def test_workouts_and_locations(export_zip, tmp_path):
-    import csv
-    from mhealthdata import places
+    from mhealthdata import parsers
     out = tmp_path / "out"
     run = process(export_zip, out)
     assert run["workout_routes"] == 1
-    w = list(csv.DictReader(open(out / "workouts.csv", encoding="utf-8")))
-    assert [x["type"] for x in w] == ["Walking", "Running"]
-    a, b = w
-    assert a["start_utc"] == "2024-04-10 16:00:00" and a["start_local"] == "2024-04-10 18:00:00"
-    assert a["tz_src"] == "tag" and a["tz_name"] == "Europe/Madrid"
-    assert float(a["distance_m"]) == 3500 and float(a["avg_hr"]) == 101 and float(a["max_hr"]) == 130
-    assert float(a["temperature_c"]) == 20 and float(a["humidity_pct"]) == 65
-    assert a["has_route"] == "no" and a["device_class"] == "wearable"
-    assert float(b["duration_min"]) == 30 and float(b["distance_m"]) == 5000 and float(b["calories_kcal"]) == 300
-    assert b["has_route"] == "yes"
-    text = (out / "workouts.csv").read_text() + (out / "locations.csv").read_text()
-    assert "106.7" not in text and "10.78" not in text            # no coordinates written
-    loc = {r["date"]: r for r in csv.DictReader(open(out / "locations.csv", encoding="utf-8"))}
-    assert loc["2024-04-10"]["tz_name"] == "Europe/Madrid" and loc["2024-04-10"]["country"] == "ES"
-    assert loc["2024-04-10"]["place_src"] == "tag"
-    assert loc["2024-04-08"]["place_src"] == "" and loc["2024-04-08"]["tz_offset_min"] == ""
-    if places.gps_available():
-        assert b["tz_src"] == "gps" and b["tz_offset_min"] == "420" and b["country"] == "VN"
-        assert loc["2024-04-12"]["place_src"] == "gps" and loc["2024-04-12"]["tz_src"] == "gps"
-    # with -l every day has an offset and a place
-    run = process(export_zip, tmp_path / "loc", localize=True)
-    loc = list(csv.DictReader(open(tmp_path / "loc" / "locations.csv", encoding="utf-8")))
-    assert all(r["tz_offset_min"] != "" and r["tz_name"] != "" for r in loc)
-    assert loc[0]["place_src"] == "guessed" and loc[0]["tz_src"] == "guessed"
+    assert {p.suffix for p in out.iterdir()} == {".npz"}
+    a = np.load(out / "All.npz")
+    i = int(np.flatnonzero(a["idate"] == ordinal(2024, 4, 10))[0])
+    assert a["location"][i] == "Europe/Madrid"
+    assert "106.7" not in a["location"].tolist() and "10.78" not in a["location"].tolist()
+    if parsers.gps_available():
+        assert a["location"][i + 2] == "Asia/Ho_Chi_Minh"          # GPS route on 04-12
+        assert a["tz"][i + 2] == 420 and a["tz_src"][i + 2] == tzm.TZ_SRC["gps"]

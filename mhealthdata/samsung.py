@@ -25,6 +25,7 @@ from collections import Counter, defaultdict
 import numpy as np
 import pandas as pd
 
+from mhealthdata.parsers import Archive as _Archive
 from mhealthdata.healthkit import HealthkitExport, _safe_name
 
 DEVICE_GROUPS = {360001: "mobile", 360003: "wearable"}
@@ -36,42 +37,8 @@ TZ_CSVS = ("tracker.heart_rate", "sleep", "sleep_stage", "weight", "stress", "tr
            "exercise", "height", "floors_climbed", "blood_pressure")
 
 
-class Archive:
-    """Uniform read access to a zip or an extracted folder."""
-
-    def __init__(self, path):
-        path = os.path.expanduser(str(path))
-        if os.path.isdir(path):
-            zips = sorted(f for f in os.listdir(path) if f.lower().endswith(".zip") and not f.startswith("."))
-            csvs = [f for f in os.listdir(path) if f.endswith(".csv")]
-            subs = [f for f in os.listdir(path) if os.path.isdir(os.path.join(path, f))]
-            if not csvs and len(zips) == 1:
-                path = os.path.join(path, zips[0])
-            elif not csvs and not zips and len(subs) == 1:
-                path = os.path.join(path, subs[0])
-        self.path = path
-        if os.path.isdir(path):
-            self.zf = None
-            self.names = []
-            for root, _, files in os.walk(path):
-                for f in files:
-                    self.names.append(os.path.relpath(os.path.join(root, f), path))
-        else:
-            self.zf = zipfile.ZipFile(path)
-            self.names = [n for n in self.zf.namelist() if not n.endswith("/")]
-        self.base = {}
-        for n in self.names:
-            self.base.setdefault(n.rsplit("/", 1)[-1], n)
-
-    def read(self, name):
-        if self.zf is not None:
-            return self.zf.read(name)
-        with open(os.path.join(self.path, name), "rb") as f:
-            return f.read()
-
-    def close(self):
-        if self.zf is not None:
-            self.zf.close()
+class Archive(_Archive):
+    """Samsung Health export: the shared zip reader plus the shealth CSV tables."""
 
     def csv_name(self, category):
         rx = re.compile(r"^com\.samsung\.(?:shealth|health)\." + re.escape(category) + r"\.\d+\.csv$")
@@ -110,10 +77,28 @@ def is_samsung_export(path):
 
 
 def _utc_seconds(s):
-    """'2021-08-13 17:40:29.360' (UTC) -> int64 seconds; NaT -> -1."""
+    """'2021-08-13 17:40:29.360' (UTC) -> int64 seconds; NaT or a 1970-01-01 null -> -1."""
     t = pd.to_datetime(s, format="%Y-%m-%d %H:%M:%S.%f", errors="coerce")
     t = t.astype("datetime64[s]").astype(np.int64)
-    return t
+    # Samsung writes an empty time as 1970-01-01. Anything before 2000 is not a real record.
+    return np.where(t < 946684800, -1, t)
+
+
+def _day_seconds(value):
+    """
+    Local midnight as Samsung stores it: epoch milliseconds, or ``YYYY-MM-DD HH:MM:SS.fff``.
+
+    Both mean the same instant. Newer exports write the text form.
+    """
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if value != value:
+            return -1
+        return int(value) // 1000
+    s = str(value).strip()
+    if s.lstrip("-").isdigit():
+        return int(s) // 1000
+    sec = int(_utc_seconds([s])[0])
+    return sec if sec >= 0 else -1
 
 
 def _offset_minutes(s):
@@ -224,17 +209,26 @@ def _parse(a, ex):
     else:
         ex.records["bpm"] = _empty()
 
-    # sleep: stages, plus sessions that have no stages
+    # sleep: stages, plus sessions that have no stages.
+    # A stage belongs to its session (sleep_id == datauuid). Samsung tags the session with the
+    # wristband and, on the Galaxy Fit3, tags every stage of that same night with the phone.
     parts = []
+    sl = a.csv("sleep")
+    session_device = {}
+    if sl is not None and "datauuid" in sl.columns and "deviceuuid" in sl.columns:
+        session_device = dict(zip(sl["datauuid"].astype(str), sl["deviceuuid"].astype(str)))
     st = a.csv("sleep_stage")
     staged = set()
     if st is not None:
         code = pd.to_numeric(st["stage"], errors="coerce").map(SLEEP_STAGES).to_numpy(np.float64)
-        src = srcs.ids(st["deviceuuid"], st.get("pkg_name"), "sleep")
+        uuid = st["deviceuuid"]
+        if session_device and "sleep_id" in st.columns:
+            parent = st["sleep_id"].astype(str).map(session_device)
+            uuid = uuid.where(parent.isna(), parent)
+        src = srcs.ids(uuid, st.get("pkg_name"), "sleep")
         parts.append(_cols(_utc_seconds(st["start_time"]), _utc_seconds(st["end_time"]), code, src))
         staged = set(st["sleep_id"].astype(str))
         vote(st)
-    sl = a.csv("sleep")
     if sl is not None:
         sl = sl[~sl["datauuid"].astype(str).isin(staged)]
         src = srcs.ids(sl["deviceuuid"], sl.get("pkg_name"), "sleep")
@@ -298,7 +292,9 @@ def _steps(a, srcs, ex):
             s = srcs.get(uuid, pkg)
             if srcs.list[s]["cls"] == "skip" or not isinstance(binning, str):
                 continue
-            day0 = int(day_time) // 1000          # local midnight, written as UTC midnight
+            day0 = _day_seconds(day_time)        # local midnight, written as UTC midnight
+            if day0 < 0:
+                continue
             day = day0 // 86400 + 719163
             if day in days_done:
                 continue
@@ -316,7 +312,7 @@ def _steps(a, srcs, ex):
             used[cat] += 1
             st = bins[0].get("mStartTime")
             if st:
-                offsets.setdefault(day, int(round((int(day_time) - st) / 60000)))
+                offsets.setdefault(day, int(round((day0 * 1000 - int(st)) / 60000)))
         days_done |= new_days
     if missing:
         ex.warnings.append(f"step day files referenced but missing in the export: {dict(missing)}")
@@ -356,7 +352,7 @@ def _userdata(a, ex):
 
 
 def _workouts(a, srcs):
-    from mhealthdata import places
+    from mhealthdata import parsers
     e = a.csv("exercise")
     out = []
     if e is None or "start_time" not in e:
@@ -373,7 +369,8 @@ def _workouts(a, srcs):
              "duration_min": r.get("duration") / 60000 if pd.notna(r.get("duration")) else None,
              "distance_m": r.get("distance"), "calories_kcal": r.get("calorie"),
              "altitude_gain_m": r.get("altitude_gain"), "avg_hr": r.get("mean_heart_rate"),
-             "max_hr": r.get("max_heart_rate"), "source": s["source"], "device_class": s["cls"]}
+             "max_hr": r.get("max_heart_rate"), "source": s["source"], "device": s.get("dev") or "",
+             "device_class": s["cls"]}
         loc = r.get("location_data")
         pts = a.json(loc) if isinstance(loc, str) else None
         if pts:
@@ -381,11 +378,11 @@ def _workouts(a, srcs):
             lon = [p["longitude"] for p in pts if "longitude" in p]
             if lat:
                 route = {"lat": float(np.median(lat)), "lon": float(np.median(lon))}
-                route["tz"] = places.gps_zone(route["lat"], route["lon"])
+                route["tz"] = parsers.gps_zone(route["lat"], route["lon"])
                 w["_route"] = route
         out.append(w)
     routes = [w["_route"] for w in out if w.get("_route")]
-    for r, (cc, city) in zip(routes, places.gps_places([(r["lat"], r["lon"]) for r in routes])):
+    for r, (cc, city) in zip(routes, parsers.gps_places([(r["lat"], r["lon"]) for r in routes])):
         r["country"], r["city"] = cc, city
     return out
 
@@ -400,7 +397,7 @@ def _f(v, nd):
 
 def prepare(ex):
     """GPS evidence, workout rows and per-day places for :func:`mhealthdata.export.write`."""
-    from mhealthdata import tz as tzm, places
+    from mhealthdata import tz as tzm, parsers
     gps_days = {}
     for w in ex.workouts:
         r = w.get("_route")
@@ -418,7 +415,7 @@ def prepare(ex):
             off, how = w["offset"], "record"
             if off is None:
                 i = w["t0"] // 86400 + 719163 - int(idate[0])
-                off, how = (int(tz[i]), names[int(tz_src[i])]) if 0 <= i < len(tz) and not np.isnan(tz[i]) else (None, "")
+                off, how = (int(tz[i]), names[int(tz_src[i])]) if 0 <= i < len(tz) and tz[i] != tzm.TZ_NONE else (None, "")
             rows.append({
                 "start_utc": fmt(w["t0"]), "end_utc": fmt(w["t1"]),
                 "start_local": fmt(w["t0"] + off * 60) if off is not None else "",
@@ -427,7 +424,7 @@ def prepare(ex):
                 "type": w["type"], "duration_min": _f(w["duration_min"], 2), "distance_m": _f(w["distance_m"], 1),
                 "calories_kcal": _f(w["calories_kcal"], 1), "altitude_gain_m": _f(w["altitude_gain_m"], 1),
                 "avg_hr": _f(w["avg_hr"], 1), "max_hr": _f(w["max_hr"], 1),
-                "source": w["source"], "device_class": w["device_class"],
+                "source": w["source"], "device": w.get("device") or "", "device_class": w["device_class"],
                 "has_route": "yes" if r else "no", "country": r.get("country") or "", "city": r.get("city") or "",
             })
         rows.sort(key=lambda x: x["start_utc"])
@@ -441,11 +438,11 @@ def prepare(ex):
             if r and r.get("tz"):                   # no zone without the [geo] extra
                 i = w["t0"] // 86400 + 719163 - i0
                 if 0 <= i < n:
-                    zc, zcity = places.zone_place(r.get("tz"))
+                    zc, zcity = parsers.zone_place(r.get("tz"))
                     out[i] = (r.get("tz"), r.get("country") or zc, r.get("city") or zcity, "gps")
         if tz_file is not None:
             for day, e in tzm.tz_file_days(tz_file, idate).items():
-                zc, zcity = places.zone_place(e["tz"])
+                zc, zcity = parsers.zone_place(e["tz"])
                 out[day - i0] = (e["tz"], e.get("country") or zc, e.get("city") or zcity, "file")
         return out
 
@@ -453,8 +450,7 @@ def prepare(ex):
     ex.day_places = day_places
 
 
-def process(path, out_dir, user=None, localize=False, tz_file=None, tz_file_override=False, **kw):
+def process(path, out_dir, user=None, localize=False, tz_file=None, **kw):
     """Samsung Health export -> ``out_dir`` (same files as HealthKit)."""
-    from mhealthdata.loaders import ShealthLoader
-    return ShealthLoader(path).save(out_dir, user=user, localize=localize, tz_file=tz_file,
-                                  tz_file_override=tz_file_override)
+    from mhealthdata.parsers import ShealthLoader
+    return ShealthLoader(path).save(out_dir, user=user, localize=localize, tz_file=tz_file)

@@ -65,9 +65,12 @@ def test_fitbit(tmp_path):
     out = tmp_path / "out"
     assert run["clocks"] == {"steps": "UTC", "sleep": "Local", "bpm": "UTC"}
     assert run["sleep_nights"]["aligned"] == len(DAYS)
-    a = np.load(out / "all.npz")
-    assert set(f.name for f in out.glob("*.npz")) == {"all.npz", "mobile.npz", "wearable.npz", "mobapp.npz",
-                                                      "Fitbit.npz"}
+    a = np.load(out / "All.npz")
+    assert len(a["idate"]) % 7 == 0
+    assert dt.date.fromordinal(int(a["idate"][0])).weekday() == 0   # Monday
+    assert dt.date.fromordinal(int(a["idate"][-1])).weekday() == 6  # Sunday
+    assert set(f.name for f in out.glob("*.npz")) == {"All.npz", "Wearable.npz", "Fitbit.npz"}
+    assert "workout" not in a.files and "hrv" not in a.files and "location" not in a.files
     i = int(np.flatnonzero(a["idate"] == DAYS[1].toordinal())[0])
     # sleep on the local clock: light from 23:00 the evening before, wake 00:00-00:02, deep 03:00-07:00
     assert a["sleep"][i - 1, 23 * 60 + 30] == 5
@@ -80,13 +83,14 @@ def test_fitbit(tmp_path):
     assert a["tz"][i] == OFFSET and a["tz_src"][i] == TZ_SRC["aligned"]
     assert a["rhr"][int(np.flatnonzero(a["idate"] == DAYS[0].toordinal())[0])] == 52
     assert a["weight"][i] == 75                         # 165.3 lb
-    assert str(a["dob"]) == "1980-02-03" and str(a["sex"]) == "female"
-    assert "Some One" not in (out / "userdata.json").read_text(encoding="utf-8")
-    w = (out / "workouts.csv").read_text().splitlines()
-    assert "2024-04-09 18:00:00" in w[1] and "2024-04-09 16:00:00" in w[1] and "2500.0" in w[1]
+    meta = json.loads(str(a["metadata"]))
+    assert meta["dob"] == "1980-02-03" and meta["sex"] == "female"
+    assert {p.suffix for p in out.iterdir()} == {".npz"}
+    assert "Some One" not in str(a["metadata"])
     # -l: steps and HR move to local time, sleep stays
     fitbit.process(z, tmp_path / "loc", localize=True)
-    b = np.load(tmp_path / "loc" / "all.npz")
-    assert all(str(b[k + "_clock"]) == "Local" for k in ("steps", "sleep", "bpm"))
+    b = np.load(tmp_path / "loc" / "All.npz")
+    clocks = json.loads(str(b["metadata"]))
+    assert all(clocks[k + "_clock"] == "Local" for k in ("steps", "sleep", "bpm"))
     assert np.array_equal(a["sleep"], b["sleep"])
     assert b["bpm"][i, 5 * 60] == 55 and b["bpm"][i, 8 * 60] == 85      # asleep until 07:00 local

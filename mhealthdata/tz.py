@@ -4,9 +4,9 @@ Daily time-zone track and shift to local time (PLAN §3h).
 
 Every npz carries:
 
-- ``tz``      (N,) float32: offset local − UTC in minutes per day; NaN = unknown
-- ``tz_src``  (N,) uint8:   where that day's value came from (``TZ_SRC``)
-- ``<track>_clock``: "UTC" or "Local" for steps, sleep and bpm
+- ``tz``      (N,) int16: offset local − UTC in minutes per day; ``TZ_NONE`` (-1) = unknown
+- ``tz_src``  (N,) uint8:  where that day's value came from (``TZ_SRC``)
+- ``metadata``: JSON string; ``steps_clock``, ``sleep_clock``, ``bpm_clock`` are "UTC" or "Local"
 
 :func:`localize` moves every UTC track to local time, guessing unknown days from
 the nearest observed day, and flags those days ``guessed``.
@@ -20,13 +20,15 @@ import numpy as np
 
 from mhealthdata.grid import MIN_PER_DAY, SLEEP_RANK
 
+TZ_NONE = -1  # unknown day; stored like a missing workout. No real offset is -1 minute.
+
 TZ_SRC = {
-    "none": 0,      # unknown (tz is NaN)
+    "none": 0,      # unknown (tz is TZ_NONE)
     "record": 1,    # offset stamped on the records (Samsung time_offset)
     "tag": 2,       # phone time-zone setting in metadata (HealthKit HKTimeZone)
     "gps": 3,       # coordinates -> zone
     "export": 4,    # export's own offset, export day only (HealthKit)
-    "aligned": 5,   # local-clock data aligned against UTC data (Fitbit sleep)
+    "aligned": 5,   # local and UTC tracks aligned (Fitbit nights, or tz_fix)
     "file": 6,      # user time-zone file
     "guessed": 7,   # filled by localize(), no observation that day
 }
@@ -55,7 +57,18 @@ def zone_offset(name, day):
 
 
 def empty_tz(n):
-    return np.full(n, np.nan, np.float32), np.zeros(n, np.uint8)
+    return np.full(n, TZ_NONE, np.int16), np.zeros(n, np.uint8)
+
+
+def as_tz(tz):
+    """Copy ``tz`` as int16 minutes. A floating NaN becomes ``TZ_NONE``."""
+    a = np.asarray(tz)
+    if np.issubdtype(a.dtype, np.floating):
+        out = np.full(a.shape, TZ_NONE, np.int16)
+        ok = np.isfinite(a)
+        out[ok] = np.rint(a[ok])
+        return out
+    return np.array(a, np.int16, copy=True)
 
 
 def set_evidence(tz, tz_src, idate, values, kind, override=False):
@@ -154,16 +167,16 @@ def _zone_from_latlon(lat, lon):
 
 def fill_nearest(tz, tz_src):
     """
-    Fill NaN days with the nearest observed day's offset (earlier day wins on a tie).
+    Fill unknown days (``TZ_NONE``) with the nearest observed day's offset (earlier day wins on a tie).
 
     Returns new arrays; filled days get ``tz_src = guessed``.
     """
-    tz = np.array(tz, np.float32)
+    tz = as_tz(tz)
     tz_src = np.array(tz_src, np.uint8)
-    if np.isnan(tz).all():
-        raise ValueError("No time-zone evidence at all: cannot localize. Pass a --tz-file.")
-    miss = np.flatnonzero(np.isnan(tz))
-    tz[miss] = tz[nearest_known(~np.isnan(tz))[miss]]
+    if np.all(tz == TZ_NONE):
+        raise ValueError("No time-zone evidence at all: cannot localize. Pass -u/--usetzfromfile.")
+    miss = np.flatnonzero(tz == TZ_NONE)
+    tz[miss] = tz[nearest_known(tz != TZ_NONE)[miss]]
     tz_src[miss] = TZ_SRC["guessed"]
     return tz, tz_src
 
@@ -214,37 +227,43 @@ def shift_track(x, offsets, track):
     return out.astype(x.dtype)
 
 
-def localize(data, tz_file=None, tz_file_override=False):
+def localize(data, tz_file=None):
     """
     Put every track of an npz dict on local time.
+
+    The daily ``tz`` on ``data`` is used as it stands. Callers that build an
+    export run ``tz_fix`` first (see :func:`mhealthdata.export.build_arrays`)
+    and only then call this. A user tz file, when passed, replaces the days it
+    covers, and days that are still unknown take the nearest observed offset.
 
     Parameters
     ----------
     data : dict
         Contents of an mhealthdata npz (``dict(np.load(f))`` works).
     tz_file : str, optional
-        ``motionscope_locations_v1`` file; fills unknown days before guessing.
-    tz_file_override : bool, default False
-        Let the file replace observed days too.
+        ``motionscope_locations_v1`` file. On the days it covers, its offset
+        replaces whatever the export observed.
 
     Returns
     -------
     dict
-        New dict: UTC tracks shifted, ``<track>_clock = "Local"``, ``tz`` without NaN,
-        guessed days flagged ``tz_src = 7``.
+        New dict: UTC tracks shifted, clock labels in ``metadata`` set to "Local",
+        ``tz`` with no unknown days, guessed days flagged ``tz_src = 7``.
     """
     out = dict(data)
-    tz = np.array(data["tz"], np.float32)
+    meta = json.loads(str(data["metadata"]))
+    tz = as_tz(data["tz"])
     tz_src = np.array(data["tz_src"], np.uint8)
     if tz_file is not None:
         set_evidence(tz, tz_src, data["idate"], load_tz_file(tz_file, data["idate"]), "file",
-                     override=tz_file_override)
+                     override=True)
     tz, tz_src = fill_nearest(tz, tz_src)
     off = tz.astype(np.int64)
     for track in TRACKS:
         key = track + "_clock"
-        if track in data and str(data.get(key, "UTC")) == "UTC":
+        if track in data and meta.get(key, "UTC") == "UTC":
             out[track] = shift_track(np.asarray(data[track]), off, track)
-            out[key] = np.str_("Local")
+            meta[key] = "Local"
+    out["metadata"] = np.str_(json.dumps(meta, ensure_ascii=False))
     out["tz"], out["tz_src"] = tz, tz_src
     return out

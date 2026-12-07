@@ -1,6 +1,6 @@
 """Tests for the Samsung Health reader on a tiny synthetic export."""
 
-import csv
+import datetime as dt
 import json
 import zipfile
 
@@ -33,9 +33,11 @@ def make_export(path):
         ["2024-04-10 08:05:20.000", "2024-04-10 08:05:20.000", "UTC+0200", "WATCH1", "com.sec.android.app.shealth", 90],
         ["2024-04-11 08:00:00.000", "2024-04-11 08:00:00.000", "UTC+0700", "WATCH1", "com.sec.android.app.shealth", 60]])
     files[n] = c
+    # Stages are tagged with the phone, as on a Galaxy Fit3 export. The session S1 is the watch,
+    # and the stages must follow the session rather than the phone.
     n, c = _csv("sleep_stage", ["start_time", "sleep_id", "stage", "time_offset", "deviceuuid", "end_time"], [
-        ["2024-04-09 22:00:00.000", "S1", 40003, "UTC+0200", "WATCH1", "2024-04-09 23:00:00.000"],
-        ["2024-04-09 23:00:00.000", "S1", 40001, "UTC+0200", "WATCH1", "2024-04-09 23:10:00.000"]],
+        ["2024-04-09 22:00:00.000", "S1", 40003, "UTC+0200", "PHONE1", "2024-04-09 23:00:00.000"],
+        ["2024-04-09 23:00:00.000", "S1", 40001, "UTC+0200", "PHONE1", "2024-04-09 23:10:00.000"]],
         prefix="com.samsung.health")
     files[n] = c
     slp = "com.samsung.health.sleep."
@@ -57,7 +59,7 @@ def make_export(path):
     tb[0]["count"] = 50
     files[f"{ROOT}/jsons/com.samsung.shealth.step_daily_trend/b/T1.binning_data.json"] = json.dumps(tb)
     n, c = _csv("step_daily_trend", ["binning_data", "deviceuuid", "count", "day_time"], [
-        ["T1.binning_data.json", "WATCH1", 50, day + 86400000]])
+        ["T1.binning_data.json", "WATCH1", 50, "2024-04-11 00:00:00.000"]])
     files[n] = c
     n, c = _csv("weight", ["start_time", "weight", "time_offset", "deviceuuid"], [
         ["2024-04-10 06:00:00.000", 72.5, "UTC+0200", "WATCH1"]], prefix="com.samsung.health")
@@ -82,43 +84,48 @@ def make_export(path):
 
 
 def test_samsung(tmp_path):
-    from mhealthdata import places
+    from mhealthdata import parsers
     z = make_export(tmp_path / "export.zip")
     assert samsung.is_samsung_export(z)
     run = samsung.process(z, tmp_path / "out", user="U")
     out = tmp_path / "out"
     assert run["clocks"] == {"steps": "Local", "sleep": "UTC", "bpm": "UTC"}
-    a = np.load(out / "all.npz")
-    assert str(a["steps_clock"]) == "Local" and str(a["sleep_clock"]) == "UTC"
+    a = np.load(out / "All.npz")
+    clocks = json.loads(str(a["metadata"]))
+    assert clocks["steps_clock"] == "Local" and clocks["sleep_clock"] == "UTC"
     assert len(a["idate"]) % 7 == 0
+    assert dt.date.fromordinal(int(a["idate"][0])).weekday() == 0   # Monday
+    assert dt.date.fromordinal(int(a["idate"][-1])).weekday() == 6  # Sunday
     i = int(np.flatnonzero(a["idate"] == 738986)[0])          # 2024-04-10
     # steps: local 10:00, 100 steps over 10 minutes; Combined device ignored (not 200)
     assert a["steps"][i, 600:610].sum() == 100 and a["steps"].sum() == 150
     assert a["steps"][i + 1, 0:10].sum() == 50                # from step_daily_trend
-    assert np.load(out / "mobile.npz")["steps"].sum() == 100
-    assert np.load(out / "wearable.npz")["steps"].sum() == 50
+    assert np.load(out / "Mobile.npz")["steps"].sum() == 100
+    assert np.load(out / "Wearable.npz")["steps"].sum() == 50
     # bpm UTC, mean of the same minute
     assert a["bpm"][i, 8 * 60 + 5] == 85
-    # sleep: deep stage, then awake; session S1 has stages so it is not drawn; S2 has none -> asleep
+    # sleep: deep stage, then awake; session S1 has stages so it is not drawn; S2 has none -> asleep.
+    # S1's stages were tagged with the phone and follow the watch session instead.
     assert a["sleep"][i - 1, 22 * 60 + 30] == 7 and a["sleep"][i - 1, 23 * 60 + 5] == 1
     assert a["sleep"][i - 1, 21 * 60 + 30] == 0
     assert a["sleep"][i, 21 * 60] == 6
+    w = np.load(out / "Wearable.npz")
+    m = np.load(out / "Mobile.npz")
+    assert w["sleep"][i - 1, 22 * 60 + 30] == 7 and w["sleep"][i, 21 * 60] == 0
+    assert m["sleep"][i - 1].sum() == 0 and m["sleep"][i, 21 * 60] == 6
     assert a["weight"][i] == 72 or a["weight"][i] == 73
     # tz from the records' own offsets
     assert a["tz"][i] == 120 and a["tz_src"][i] == TZ_SRC["record"]
     assert a["tz"][i + 1] == 420
-    assert str(a["dob"]) == "1985-01-01" and str(a["sex"]) == "female" and float(a["height_cm"]) == 168
-    u = json.load(open(out / "userdata.json", encoding="utf-8"))
-    assert "+34000" not in json.dumps(u)                      # phone number never copied
-    w = list(csv.DictReader(open(out / "workouts.csv", encoding="utf-8")))
-    assert w[0]["type"] == "Walking" and w[0]["start_local"] == "2024-04-10 18:00:00"
-    assert float(w[0]["distance_m"]) == 3500 and float(w[0]["avg_hr"]) == 100
-    assert "41.39" not in (out / "workouts.csv").read_text()
-    if places.gps_available():
-        assert w[0]["country"] == "ES" and w[0]["has_route"] == "yes"
+    assert clocks["dob"] == "1985-01-01" and clocks["sex"] == "female" and clocks["height_cm"] == 168
+    assert {p.suffix for p in out.iterdir()} == {".npz"}
+    assert "+34000" not in str(a["metadata"])                 # phone number never copied
+    if parsers.gps_available():
+        assert a["location"][i] == "Europe/Madrid"
+        assert "41.39" not in a["location"].tolist()
     # -l: steps stay, sleep and bpm move to local
     samsung.process(z, tmp_path / "loc", localize=True)
-    b = np.load(tmp_path / "loc" / "all.npz")
+    b = np.load(tmp_path / "loc" / "All.npz")
     assert np.array_equal(a["steps"], b["steps"])
     assert b["bpm"][i, 10 * 60 + 5] == 85
     assert b["sleep"][i, 0 * 60 + 30] == 7                    # 22:30 UTC + 2 h

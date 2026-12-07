@@ -2,7 +2,7 @@
 """
 Command line:
 
-    python -m mhealthdata {healthkit,samsung,fitbit} IN OUT [-l] [--tz-file F] [--device-map F]
+    python -m mhealthdata {healthkit,samsung,fitbit,googlehealth} IN OUT [-l] [-u FILE]
 
 IN is an export zip, a user folder holding one export, or a folder of user folders
 (then each user is written to OUT/<user>/).
@@ -14,7 +14,7 @@ import argparse
 
 
 def _platforms():
-    from mhealthdata import healthkit, samsung, fitbit
+    from mhealthdata import healthkit, samsung, fitbit, googlehealth
 
     def hk_ok(p):
         try:
@@ -27,6 +27,8 @@ def _platforms():
         "healthkit": (healthkit.process, hk_ok, "Apple Health export (zip)"),
         "samsung": (samsung.process, samsung.is_samsung_export, "Samsung Health export (zip or folder)"),
         "fitbit": (fitbit.process, fitbit.is_fitbit_export, "Fitbit export MyFitbitData (zip or folder)"),
+        "googlehealth": (googlehealth.process, googlehealth.is_googlehealth_export,
+                         "Google Health (formerly Google Fit) Takeout zip or folder"),
     }
 
 
@@ -56,11 +58,8 @@ def main(argv=None):
         p.add_argument("output", help="output folder")
         p.add_argument("-l", "--localize", action="store_true",
                        help="put all tracks on local time; unknown days take the nearest observed offset")
-        p.add_argument("--tz-file", help="time-zone file (motionscope_locations_v1 JSON)")
-        p.add_argument("--tz-file-override", action="store_true",
-                       help="let --tz-file replace observed time zones too (default: fill unknown days only)")
-        if name == "healthkit":
-            p.add_argument("--device-map", help="JSON: source name -> mobile|wearable|mobapp")
+        p.add_argument("-u", "--usetzfromfile",
+                       help="time-zone file (motionscope_locations_v1 JSON); replaces the offset on each day it covers")
         p.add_argument("-q", "--quiet", action="store_true", help="no progress bar")
     a = ap.parse_args(argv)
 
@@ -69,13 +68,10 @@ def main(argv=None):
     out = os.path.expanduser(a.output)
     users = _user_dirs(inp, detect) if os.path.isdir(inp) else []
     jobs = [(os.path.join(inp, u), os.path.join(out, u), u) for u in users] or [(inp, out, None)]
-    kw = {}
-    if a.platform == "healthkit":
-        kw = dict(device_map=a.device_map, progress=not a.quiet)
+    kw = dict(progress=not a.quiet) if a.platform in ("healthkit", "googlehealth") else {}
     for src, dst, user in jobs:
         print(f"{src} -> {dst}", file=sys.stderr)
-        run = process(src, dst, user=user, localize=a.localize, tz_file=a.tz_file,
-                      tz_file_override=a.tz_file_override, **kw)
+        run = process(src, dst, user=user, localize=a.localize, tz_file=a.usetzfromfile, **kw)
         print(f"  {run['n_days']} days {run['first_day']}..{run['last_day']}, "
               f"{len(run['files'])} files, {run['seconds_total']} s, peak {run['peak_rss_mb_process']} MB",
               file=sys.stderr)

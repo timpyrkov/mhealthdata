@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.abspath('.'))
 # -- Project information -----------------------------------------------------
 
 project = 'mhealthdata'
-copyright = '2022, Tim Pyrkov'
+copyright = '2026, Tim Pyrkov'
 author = 'Tim Pyrkov'
 
 

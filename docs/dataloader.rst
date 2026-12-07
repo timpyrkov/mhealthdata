@@ -2,26 +2,35 @@
 Loading data
 ------------
 
-.. autofunction:: mhealthdata.loaders.load
+.. autofunction:: mhealthdata.parsers.get_sleep_dict
+
+.. autofunction:: mhealthdata.parsers.get_tz_src_dict
 
 Apple Health
 ------------
 
-.. autoclass:: mhealthdata.loaders.HealthkitLoader
+.. autoclass:: mhealthdata.parsers.HealthkitLoader
    :members:
    :inherited-members:
 
 Samsung Health
 --------------
 
-.. autoclass:: mhealthdata.loaders.ShealthLoader
+.. autoclass:: mhealthdata.parsers.ShealthLoader
    :members:
    :inherited-members:
 
 Fitbit
 ------
 
-.. autoclass:: mhealthdata.loaders.FitbitLoader
+.. autoclass:: mhealthdata.parsers.FitbitLoader
+   :members:
+   :inherited-members:
+
+Google Health
+-------------
+
+.. autoclass:: mhealthdata.parsers.GoogleHealthLoader
    :members:
    :inherited-members:
 
@@ -31,7 +40,5 @@ Time zones
 .. automodule:: mhealthdata.tz
    :members: localize, TZ_SRC
 
-Deprecated 0.1 loaders
-----------------------
-
-.. automodule:: mhealthdata.legacy
+.. automodule:: mhealthdata.tz_fix
+   :members: tz_fix, tz_fix_steps_vs_bpm, tz_fix_steps_vs_sleep, tz_fix_sleep_vs_bpm

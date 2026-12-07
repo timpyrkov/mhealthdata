@@ -37,7 +37,7 @@ RECORD_TYPES = {
     "HKQuantityTypeIdentifierHeight": "height",
 }
 
-# Sleep values -> codes of mhealthdata.utils.sleep_stage_dict()
+# Sleep values -> stage codes (0 none, 1 awake, 2 in bed, 3 rem, 5 light, 6 asleep, 7 deep)
 SLEEP_CODES = {
     "HKCategoryValueSleepAnalysisInBed": 2,             # no_stage
     "HKCategoryValueSleepAnalysisAwake": 1,             # awake
@@ -485,7 +485,7 @@ def classify_sources(sources, device_map=None):
         if name in device_map:
             v = device_map[name]
             cls, dev = (v, _safe_name(name)) if isinstance(v, str) else tuple(v)
-            s.update(cls=cls, dev=dev, rule="device_map")
+            s.update(cls=str(cls).lower(), dev=dev, rule="device_map")
             continue
         app = _app_name(name)
         if app is not None:
@@ -539,13 +539,11 @@ def _model_class(s):
 # Export -> npz files
 # ----------------------------------------------------------------------------
 
-def process(path, out_dir, user=None, localize=False, tz_file=None, tz_file_override=False,
-            device_map=None, progress=False):
+def process(path, out_dir, user=None, localize=False, tz_file=None, device_map=None, progress=False):
     """
     HealthKit export -> ``out_dir/<files>``.
 
-    Writes ``all.npz mobile.npz wearable.npz mobapp.npz <Device>.npz``,
-    ``userdata.json``, ``weight.csv``, ``workouts.csv``, ``locations.csv`` and ``run.json``.
+    Writes one ``.npz`` per group and device. Nothing else is written.
 
     Parameters
     ----------
@@ -554,22 +552,23 @@ def process(path, out_dir, user=None, localize=False, tz_file=None, tz_file_over
     out_dir : str
         Output folder (created if needed).
     user : str, optional
-        User name for ``userdata.json``; default: the input folder name.
+        User name stored in the returned summary; default: the input folder name.
     localize : bool, default False
         Put every track on local time (``-l``), guessing unknown days from the nearest observed day.
     tz_file : str, optional
-        ``motionscope_locations_v1`` time-zone file.
+        ``motionscope_locations_v1`` time-zone file. On the days it covers, its offset
+        replaces whatever the export observed.
     device_map : dict or str, optional
         Source name -> class (or [class, device]); dict or path to a JSON file.
 
     Returns
     -------
     dict
-        Contents of ``run.json``.
+        A summary of the run (not written to disk).
     """
-    from mhealthdata.loaders import HealthkitLoader
+    from mhealthdata.parsers import HealthkitLoader
     wd = HealthkitLoader(path, progress=progress, device_map=device_map)
-    return wd.save(out_dir, user=user, localize=localize, tz_file=tz_file, tz_file_override=tz_file_override)
+    return wd.save(out_dir, user=user, localize=localize, tz_file=tz_file)
 
 
 def prepare(hk):
@@ -606,7 +605,7 @@ def read_routes(path, hk):
     Keeps only the median point (in memory), its zone and its country/city;
     coordinates are never written out.
     """
-    from mhealthdata import places
+    from mhealthdata import parsers
     todo = [w for w in hk.workouts if w.get("route_file")]
     if not todo:
         return 0
@@ -623,20 +622,20 @@ def read_routes(path, hk):
                     if name is None:
                         continue
                     with zf.open(name) as fh:
-                        r = places.gpx_summary(fh)
+                        r = parsers.gpx_summary(fh)
                 else:
                     with open(os.path.join(prefix, rel), "rb") as fh:
-                        r = places.gpx_summary(fh)
+                        r = parsers.gpx_summary(fh)
             except (OSError, KeyError, etree.XMLSyntaxError):
                 continue
             if r is not None:
-                r["tz"] = places.gps_zone(r["lat"], r["lon"])
+                r["tz"] = parsers.gps_zone(r["lat"], r["lon"])
                 w["_route"] = r
     finally:
         if zf is not None:
             zf.close()
     done = [w["_route"] for w in todo if w.get("_route")]
-    for r, (cc, city) in zip(done, places.gps_places([(r["lat"], r["lon"]) for r in done])):
+    for r, (cc, city) in zip(done, parsers.gps_places([(r["lat"], r["lon"]) for r in done])):
         r["country"], r["city"] = cc, city
     return len(done)
 
@@ -646,25 +645,25 @@ def day_places(hk, idate, tz, tz_src, tz_file=None):
     Per-day place: {row: (tz_name, country, city, source)} from the observed evidence.
     Priority: user file > GPS > HKTimeZone tag.
     """
-    from mhealthdata import places, tz as tzm
+    from mhealthdata import parsers, tz as tzm
     i0, n = int(idate[0]), len(idate)
     out = {}
     for day, cnt in hk.tz_tags.items():
         if 0 <= day - i0 < n:
             name = next((z for z, _ in cnt.most_common() if tzm.zone(z) is not None), None)
             if name:
-                cc, city = places.zone_place(name)
+                cc, city = parsers.zone_place(name)
                 out[day - i0] = (name, cc, city, "tag")
     for w in hk.workouts:
         r = w.get("_route")
         if r and r.get("tz") and "t0" in w:      # no zone without the [geo] extra
             i = int(_ordinal(w["t0"])) - i0
             if 0 <= i < n:
-                zc, zcity = places.zone_place(r.get("tz"))
+                zc, zcity = parsers.zone_place(r.get("tz"))
                 out[i] = (r.get("tz"), r.get("country") or zc, r.get("city") or zcity, "gps")
     if tz_file is not None:
         for day, e in tzm.tz_file_days(tz_file, idate).items():
-            zc, zcity = places.zone_place(e["tz"])
+            zc, zcity = parsers.zone_place(e["tz"])
             out[day - i0] = (e["tz"], e.get("country") or zc, e.get("city") or zcity, "file")
     return out
 
@@ -704,7 +703,7 @@ def _temperature_c(s):
 
 
 def workout_rows(hk, idate, tz, tz_src):
-    """One dict per workout for ``workouts.csv`` (no coordinates)."""
+    """One dict per workout. Coordinates are not copied onto the dict."""
     from mhealthdata import tz as tzm
     names = {v: k for k, v in tzm.TZ_SRC.items()}
     i0 = int(idate[0])
@@ -731,7 +730,7 @@ def workout_rows(hk, idate, tz, tz_src):
         else:
             zname = None
             i = int(_ordinal(t0)) - i0
-            if 0 <= i < len(tz) and not np.isnan(tz[i]):
+            if 0 <= i < len(tz) and tz[i] != tzm.TZ_NONE:
                 off, how = int(tz[i]), names[int(tz_src[i])]
 
         def stat(ty, k):
@@ -768,6 +767,7 @@ def workout_rows(hk, idate, tz, tz_src):
             "temperature_c": _r(_temperature_c(w.get("HKWeatherTemperature")), 1),
             "humidity_pct": _r(hum / 100 if hum is not None and hum > 100 else hum, 1),
             "source": s["source"],
+            "device": s.get("dev") or "",
             "device_class": s["cls"],
             "has_route": "yes" if r else "no",
             "country": r.get("country") or "",

@@ -17,12 +17,6 @@ Documentation
 
    notebook/example
 
-.. toctree::
-   :maxdepth: 2
-   :caption: Utility functions
-
-   utils.rst
-
 
 Indices and tables
 ==================
