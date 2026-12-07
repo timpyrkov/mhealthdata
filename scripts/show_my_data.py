@@ -258,11 +258,13 @@ def _draw_week(ax, hours, monday, steps, sleep, bpm, label_y, sleep_stages,
 
 
 def _positive_max(week):
+    """Largest value in the week, or 0 when the week is empty."""
     y = np.asarray(week, np.float64)
     return float(y.max()) if y.size and y.max() > 0 else 0.0
 
 
 def _week_steps(ax, hours, week):
+    """Steps as a filled line on one week axis."""
     y = np.asarray(week, np.float64).ravel()
     color = _series_color("steps")
     ax.fill_between(hours, 0, y, color=color, alpha=0.35, linewidth=0, zorder=2)
@@ -602,10 +604,12 @@ def _tz_hours(tz):
 
 
 def _nan(n):
+    """``n`` missing values."""
     return np.full(n, np.nan)
 
 
 def _pyplot():
+    """Matplotlib's pyplot, with a non-interactive backend. Quit when it is not installed."""
     try:
         import matplotlib
     except ImportError:

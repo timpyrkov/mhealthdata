@@ -38,15 +38,44 @@ TZ_CSVS = ("tracker.heart_rate", "sleep", "sleep_stage", "weight", "stress", "tr
 
 
 class Archive(_Archive):
-    """Samsung Health export: the shared zip reader plus the shealth CSV tables."""
+    """Samsung Health export: the shared zip reader plus the shealth CSV tables.
+
+    Parameters
+    ----------
+    path : str
+        Zip path or directory. See :class:`mhealthdata.parsers.Archive`.
+    """
 
     def csv_name(self, category):
+        """Path of the csv for one Samsung category.
+
+        Parameters
+        ----------
+        category : str
+            Table name, such as ``tracker.heart_rate``.
+
+        Returns
+        -------
+        str or None
+            The shortest matching member, or None when the table is absent.
+        """
         rx = re.compile(r"^com\.samsung\.(?:shealth|health)\." + re.escape(category) + r"\.\d+\.csv$")
         m = [n for n in self.names if rx.match(n.rsplit("/", 1)[-1]) and "/jsons/" not in "/" + n]
         return min(m, key=len) if m else None
 
     def csv(self, category):
-        """CSV as a DataFrame (first line is a title), column prefixes stripped; None if absent."""
+        """CSV as a DataFrame (first line is a title), column prefixes stripped; None if absent.
+
+        Parameters
+        ----------
+        category : str
+            Table name, such as ``tracker.heart_rate``.
+
+        Returns
+        -------
+        pandas.DataFrame or None
+            None when the table is absent.
+        """
         name = self.csv_name(category)
         if name is None:
             return None
@@ -56,6 +85,18 @@ class Archive(_Archive):
         return df
 
     def json(self, basename):
+        """One json member, parsed.
+
+        Parameters
+        ----------
+        basename : str
+            File name, without directories.
+
+        Returns
+        -------
+        dict or list or None
+            None when the member is absent or not json.
+        """
         name = self.base.get(basename)
         if name is None:
             return None
@@ -66,6 +107,17 @@ class Archive(_Archive):
 
 
 def is_samsung_export(path):
+    """True when the path holds a Samsung Health export.
+
+    Parameters
+    ----------
+    path : str
+        Zip or folder.
+
+    Returns
+    -------
+    bool
+    """
     try:
         a = Archive(path)
     except (zipfile.BadZipFile, FileNotFoundError, IsADirectoryError, NotADirectoryError):
@@ -112,6 +164,7 @@ class _Sources:
     """deviceuuid -> source index; classes from device_profile."""
 
     def __init__(self, profile):
+        """Index devices from the device-profile table."""
         self.index = {}
         self.list = []
         self.profile = {}
@@ -120,6 +173,7 @@ class _Sources:
                 self.profile[str(r.get("deviceuuid"))] = r
 
     def get(self, uuid, pkg=None):
+        """Source index for this device uuid, creating the entry on first use."""
         uuid = str(uuid)
         i = self.index.get(uuid)
         if i is not None:
@@ -145,6 +199,7 @@ class _Sources:
         return i
 
     def ids(self, uuids, pkgs=None, track=None):
+        """Source index of each uuid, and add ``track`` to those sources' counts."""
         pk = pkgs if pkgs is not None else [None] * len(uuids)
         out = np.array([self.get(u, p) for u, p in zip(uuids, pk)], dtype=np.int32)
         if track:
@@ -154,11 +209,13 @@ class _Sources:
 
 
 def _empty():
+    """Empty ``t0``, ``t1``, ``value``, and ``src`` columns."""
     return dict(t0=np.zeros(0, np.int64), t1=np.zeros(0, np.int64),
                 value=np.zeros(0, np.float32), src=np.zeros(0, np.int32))
 
 
 def _cols(t0, t1, value, src):
+    """Keep the rows whose times and value are finite."""
     ok = (t0 >= 0) & (t1 >= 0) & np.isfinite(value)
     return dict(t0=np.asarray(t0)[ok].astype(np.int64), t1=np.asarray(t1)[ok].astype(np.int64),
                 value=np.asarray(value)[ok].astype(np.float32), src=np.asarray(src)[ok].astype(np.int32))
@@ -167,6 +224,12 @@ def _cols(t0, t1, value, src):
 def parse_export(path):
     """
     Read a Samsung Health export into the platform-neutral structure of :mod:`mhealthdata.export`.
+
+
+    Parameters
+    ----------
+    path : str
+        Samsung Health zip or folder.
 
     Returns
     -------
@@ -184,11 +247,13 @@ def parse_export(path):
 
 
 def _parse(a, ex):
+    """Fill one export from the Samsung csv tables."""
     profile = a.csv("device_profile")
     srcs = _Sources(profile)
     tz_votes = defaultdict(Counter)
 
     def vote(df):
+        """Count each row's time offset on the day it starts."""
         if df is None or "time_offset" not in df or "start_time" not in df:
             return
         t = _utc_seconds(df["start_time"])
@@ -325,6 +390,7 @@ def _steps(a, srcs, ex):
 
 
 def _userdata(a, ex):
+    """Birth date, sex, and height from the user profile."""
     u = ex.userdata
     up = a.csv("user_profile")
     if up is not None:
@@ -352,6 +418,7 @@ def _userdata(a, ex):
 
 
 def _workouts(a, srcs):
+    """Workout dicts from the exercise table."""
     from mhealthdata import parsers
     e = a.csv("exercise")
     out = []
@@ -388,6 +455,7 @@ def _workouts(a, srcs):
 
 
 def _f(v, nd):
+    """Rounded float as text, or an empty string when the value is missing."""
     try:
         v = float(v)
     except (TypeError, ValueError):
@@ -396,7 +464,17 @@ def _f(v, nd):
 
 
 def prepare(ex):
-    """GPS evidence, workout rows and per-day places for :func:`mhealthdata.export.write`."""
+    """GPS evidence, workout rows and per-day places for :func:`mhealthdata.export.write`.
+
+    Parameters
+    ----------
+    ex
+        Parsed Samsung export. Route evidence, ``workout_rows``, and ``day_places`` are set on it.
+
+    Returns
+    -------
+    None
+    """
     from mhealthdata import tz as tzm, parsers
     gps_days = {}
     for w in ex.workouts:
@@ -409,6 +487,7 @@ def prepare(ex):
     fmt = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
     def workout_rows(idate, tz, tz_src):
+        """Workout rows for the export writer."""
         rows = []
         for w in ex.workouts:
             r = w.get("_route") or {}
@@ -431,6 +510,7 @@ def prepare(ex):
         return rows
 
     def day_places(idate, tz, tz_src, tz_file):
+        """Zone name for each day, from routes and stamped offsets."""
         i0, n = int(idate[0]), len(idate)
         out = {}
         for w in ex.workouts:
@@ -451,6 +531,25 @@ def prepare(ex):
 
 
 def process(path, out_dir, user=None, localize=False, tz_file=None, **kw):
-    """Samsung Health export -> ``out_dir`` (same files as HealthKit)."""
+    """Samsung Health export -> ``out_dir`` (same files as HealthKit).
+
+    Parameters
+    ----------
+    path : str
+        Samsung Health zip or folder.
+    out_dir : str
+        Folder for the npz files.
+    user : str, optional
+        Name recorded in the summary.
+    localize : bool, default False
+        Put every track on local time.
+    tz_file : str, optional
+        ``motionscope_locations_v1`` file.
+
+    Returns
+    -------
+    dict
+        The run summary from :func:`mhealthdata.export.write`.
+    """
     from mhealthdata.parsers import ShealthLoader
     return ShealthLoader(path).save(out_dir, user=user, localize=localize, tz_file=tz_file)

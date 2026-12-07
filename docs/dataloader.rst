@@ -43,8 +43,8 @@ Time zones
 .. automodule:: mhealthdata.tz_fix
    :members: tz_fix, tz_fix_steps_vs_bpm, tz_fix_steps_vs_sleep, tz_fix_sleep_vs_bpm
 
-Plotting
---------
+Intervals
+---------
 
 .. automodule:: mhealthdata.utils
-   :members: find_intervals, xticks_hours, xticks_dates
+   :members: find_intervals, fill_gaps

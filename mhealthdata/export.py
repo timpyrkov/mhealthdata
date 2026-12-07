@@ -43,7 +43,17 @@ PLATFORM_LABEL = {
 
 
 def load_device_map(device_map):
-    """dict, JSON file path or None -> dict."""
+    """dict, JSON file path or None -> dict.
+
+    Parameters
+    ----------
+    device_map : dict or str or None
+        A mapping, a path to a JSON file, or nothing.
+
+    Returns
+    -------
+    dict
+    """
     if isinstance(device_map, (str, os.PathLike)):
         with open(os.path.expanduser(str(device_map)), encoding="utf-8") as f:
             return json.load(f)
@@ -61,6 +71,16 @@ def build_arrays(ex, tz_file=None, names=None):
 
     ``names`` (optional) limits the generator to these groups/devices; ``info["devices"]``
     always lists every available name.
+
+
+    Parameters
+    ----------
+    ex
+        Parsed export.
+    tz_file : str, optional
+        ``motionscope_locations_v1`` file. On the days it covers, its offset wins.
+    names : sequence of str, optional
+        Groups and devices to yield. The info dict still lists every available name.
 
     Returns
     -------
@@ -123,6 +143,16 @@ def metadata_json(fields):
     """
     One JSON object. A key is included only when its value is non-empty.
     ``height_cm`` is omitted when missing, so the text stays strict JSON (no NaN).
+
+    Parameters
+    ----------
+    fields : dict
+        Metadata keys. Empty values are left out.
+
+    Returns
+    -------
+    numpy.str_
+        One JSON object.
     """
     meta = {}
     for k in META_FIELDS:
@@ -138,10 +168,12 @@ def metadata_json(fields):
 
 
 def _is_walk(typ):
+    """True when the workout type is a walk."""
     return str(typ or "").strip().lower() in _WALK
 
 
 def _accept_workout(name, row):
+    """True when this workout row belongs on the npz named ``name``."""
     cls = row.get("device_class") or ""
     dev = row.get("device") or ""
     if cls == "skip":
@@ -163,6 +195,7 @@ def _workout_minute(row):
 
 
 def _has_values(ex, sel):
+    """True when the selection has a positive sample on any track."""
     for k in MINUTE_TRACKS + DAILY_TRACKS:
         r = ex.records[k]
         if len(r["src"]) == 0:
@@ -174,6 +207,7 @@ def _has_values(ex, sel):
 
 
 def _has_workout(rows, name):
+    """True when the selection has a workout that is not a walk."""
     for row in rows:
         if _is_walk(row.get("type")) or not _accept_workout(name, row):
             continue
@@ -183,6 +217,7 @@ def _has_workout(rows, name):
 
 
 def _keep(ex, sel, name, rows):
+    """True when this group or device has samples or a workout to write."""
     return _has_values(ex, sel) or _has_workout(rows, name)
 
 
@@ -297,6 +332,7 @@ def _location_array(ex, idate, tz, tz_src, tz_file):
 
 
 def _iter_arrays(ex, selections, common, idate, rows, force=False):
+    """Yield ``(name, npz dict)`` for each selected group and device."""
     u = ex.userdata
     tz, tz_src = common["tz"], common["tz_src"]
     known_tz = bool((tz != tzm.TZ_NONE).any())
@@ -344,6 +380,17 @@ def save_npz(path, data):
     """
     Write ``data`` to a compressed ``.npz``. ``idate`` is the first array in the
     archive; every other key stays in its current order. Values are unchanged.
+
+    Parameters
+    ----------
+    path : str
+        Destination path.
+    data : dict
+        Array name to array. ``idate`` is written first.
+
+    Returns
+    -------
+    None
     """
     items = [(k, v) for k, v in data.items() if k != "idate"]
     if "idate" in data:
@@ -354,6 +401,24 @@ def save_npz(path, data):
 def write(ex, path, out_dir, user=None, localize=False, tz_file=None, t_parse=None):
     """
     Write one ``.npz`` per group and device into ``out_dir``. Nothing else is written.
+
+
+    Parameters
+    ----------
+    ex
+        Parsed export.
+    path : str
+        Export that was read. Used only in the summary.
+    out_dir : str
+        Folder for the npz files.
+    user : str, optional
+        Name recorded in the summary.
+    localize : bool, default False
+        Put every track on local time after the arrays are built.
+    tz_file : str, optional
+        ``motionscope_locations_v1`` file.
+    t_parse : float, optional
+        Seconds already spent reading the export.
 
     Returns
     -------
@@ -408,7 +473,13 @@ def write(ex, path, out_dir, user=None, localize=False, tz_file=None, t_parse=No
 
 
 def peak_rss_mb():
-    """Peak resident memory of this process so far (MB)."""
+    """Peak resident memory of this process so far (MB).
+
+    Returns
+    -------
+    float or None
+        Megabytes, or None where the resident-set size is unavailable.
+    """
     import sys
     try:
         import resource

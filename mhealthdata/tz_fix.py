@@ -112,6 +112,18 @@ def tz_fix_steps_vs_bpm(steps, bpm, steps_clock):
 
     ``steps_clock`` is ``"Local"`` or ``"UTC"`` and fixes the sign. Heart rate
     is on the other clock. Walking should land on the higher heart rates.
+
+    Parameters
+    ----------
+    steps, bpm : ndarray
+        Minute grids, shape (N, 1440). Heart rate is on the other clock from steps.
+    steps_clock : {"Local", "UTC"}
+        Clock of ``steps``. A positive result is minutes local is ahead of UTC.
+
+    Returns
+    -------
+    ndarray
+        One offset per day, in minutes. Unknown days are NaN.
     """
     hat, _ = _pair_steps_bpm(steps, bpm, steps_clock)
     return hat
@@ -127,6 +139,18 @@ def tz_fix_steps_vs_sleep(steps, sleep, steps_clock):
     After a change is accepted, it is pulled back through at most four days
     that already choose the new hour on their own and are still on the old
     one. A one-day spike more than two hours from both neighbors is removed.
+
+    Parameters
+    ----------
+    steps, sleep : ndarray
+        Minute grids, shape (N, 1440). Sleep is on the other clock from steps.
+    steps_clock : {"Local", "UTC"}
+        Clock of ``steps``. A positive result is minutes local is ahead of UTC.
+
+    Returns
+    -------
+    ndarray
+        One offset per day, in minutes. Unknown days are NaN.
     """
     hat, _ = _pair_steps_sleep(steps, sleep, steps_clock)
     return hat
@@ -144,6 +168,18 @@ def tz_fix_sleep_vs_bpm(sleep, bpm, sleep_clock):
     The same offset also has to put the lower heart rates inside sleep and
     the higher ones outside it, within two hours of the edges. ``sleep_clock``
     fixes the sign. Heart rate is on the other clock.
+
+    Parameters
+    ----------
+    sleep, bpm : ndarray
+        Minute grids, shape (N, 1440). Heart rate is on the other clock from sleep.
+    sleep_clock : {"Local", "UTC"}
+        Clock of ``sleep``. A positive result is minutes local is ahead of UTC.
+
+    Returns
+    -------
+    ndarray
+        One offset per day, in minutes. Unknown days are NaN.
     """
     hat, _ = _pair_sleep_bpm(sleep, bpm, sleep_clock)
     return hat
@@ -163,6 +199,20 @@ def tz_fix(steps=None, sleep=None, bpm=None, steps_clock=None, sleep_clock=None,
     A stamp joins the vote with a fixed confidence. A single search does not
     displace it. Two searches that agree with each other can, when their
     pooled confidence is at least one and a half times the stamp.
+
+    Parameters
+    ----------
+    steps, sleep, bpm : ndarray, optional
+        Minute grids, shape (N, 1440). Pass the pair whose clocks differ.
+    steps_clock, sleep_clock, bpm_clock : {"Local", "UTC"}, optional
+        Clock of each grid that was passed.
+    tz_ref : array_like, optional
+        One stamped offset per day, in minutes. Empty days are NaN.
+
+    Returns
+    -------
+    tuple of ndarray
+        Offset in minutes, and a confidence, one value per day. Unknown offsets are NaN.
     """
     n = _length(steps, sleep, bpm)
     searches = []
@@ -186,6 +236,7 @@ def tz_fix(steps=None, sleep=None, bpm=None, steps_clock=None, sleep_clock=None,
 
 
 def _length(*arrays):
+    """Length of the first array that was passed, or raise when none was."""
     for array in arrays:
         if array is not None:
             return len(array)
@@ -193,7 +244,18 @@ def _length(*arrays):
 
 
 def timestamp_offsets(tz, tz_src):
-    """Offsets that were observed on the record. Alignments and guesses are left out."""
+    """Offsets that were observed on the record. Alignments and guesses are left out.
+
+    Parameters
+    ----------
+    tz, tz_src : ndarray
+        Daily offset and the code that says where it came from.
+
+    Returns
+    -------
+    ndarray
+        Those offsets as floats. Alignments, guesses, and unknown days are NaN.
+    """
     offset = np.asarray(tz, float).copy()
     src = np.asarray(tz_src)
     offset[~np.isin(src, STAMP_SRC)] = np.nan
@@ -202,6 +264,7 @@ def timestamp_offsets(tz, tz_src):
 
 
 def _pair_steps_bpm(steps, bpm, steps_clock):
+    """Steps against heart rate. Returns the offset and its confidence."""
     _clock(steps_clock)
     daily = _separation(steps, bpm, steps_clock == "Local", OFFSETS,
                         MIN_MINUTES, True, True)
@@ -210,6 +273,7 @@ def _pair_steps_bpm(steps, bpm, steps_clock):
 
 
 def _pair_steps_sleep(steps, sleep, steps_clock):
+    """Steps against sleep. Returns the offset and its confidence."""
     _clock(steps_clock)
     asleep = np.asarray(sleep) > 0
     walked = (np.asarray(steps) > 0).astype(np.float32)
@@ -231,6 +295,7 @@ def _pair_steps_sleep(steps, sleep, steps_clock):
 
 
 def _pair_sleep_bpm(sleep, bpm, sleep_clock):
+    """Sleep against heart rate. Returns the offset and its confidence."""
     _clock(sleep_clock)
     local = sleep_clock == "Local"
     on, wake = _sleep_edges(sleep)
@@ -242,6 +307,7 @@ def _pair_sleep_bpm(sleep, bpm, sleep_clock):
 
 
 def _as_offset(tz_ref, n):
+    """``tz_ref`` as one float per day. NaN marks a day with no stamp."""
     ref = np.asarray(tz_ref, float)
     if ref.shape != (n,):
         raise ValueError("tz_ref must have one value per day")
@@ -300,6 +366,7 @@ def _fuse(searches, stamp):
 
 
 def _clock(name):
+    """Require the clock name to be ``Local`` or ``UTC``."""
     if name not in ("Local", "UTC"):
         raise ValueError(f"clock must be 'Local' or 'UTC', got {name!r}")
 
@@ -325,6 +392,7 @@ def _sleep_edges(sleep):
     """Onset and wake minutes of episodes that last at least two hours."""
     asleep = (np.asarray(sleep) > 0).ravel().astype(np.uint8)
     def bounds(mask):
+        """Start and exclusive end of each run of ones."""
         delta = np.diff(np.concatenate([[0], mask, [0]]).astype(np.int8))
         starts, ends = np.where(delta == 1)[0], np.where(delta == -1)[0]
         if len(ends) and len(starts) and ends[0] < starts[0]:

@@ -34,6 +34,7 @@ _RX_STEPS = re.compile(rb'"dateTime"\s*:\s*"(\d\d)/(\d\d)/(\d\d) (\d\d):(\d\d):(
 
 
 def _files(a, folder, prefix, ext=".json"):
+    """Archive members in one folder whose file name starts with ``prefix``."""
     out = []
     for n in a.names:
         if "__MACOSX" in n:
@@ -45,6 +46,18 @@ def _files(a, folder, prefix, ext=".json"):
 
 
 def is_fitbit_export(path):
+    """True when the path holds a Fitbit export.
+
+    Parameters
+    ----------
+    path : str
+        Zip or folder.
+
+    Returns
+    -------
+    bool
+        True when a steps or heart-rate file is present.
+    """
     try:
         a = Archive(path)
     except Exception:
@@ -80,6 +93,18 @@ def _local_seconds(s):
 
 
 def parse_export(path):
+    """Read a Fitbit export into the platform-neutral structure.
+
+    Parameters
+    ----------
+    path : str
+        ``MyFitbitData`` zip or its folder.
+
+    Returns
+    -------
+    HealthkitExport
+        Records, sources, clocks, and time-zone evidence.
+    """
     a = Archive(path)
     ex = HealthkitExport()
     ex.platform = "fitbit"
@@ -92,11 +117,13 @@ def parse_export(path):
 
 
 def _empty():
+    """Empty ``t0``, ``t1``, ``value``, and ``src`` columns."""
     return dict(t0=np.zeros(0, np.int64), t1=np.zeros(0, np.int64),
                 value=np.zeros(0, np.float32), src=np.zeros(0, np.int32))
 
 
 def _parse(a, ex):
+    """Fill one export from the Fitbit json and csv files."""
     ex.sources = [{"source": "Fitbit", "device": "", "manufacturer": "Fitbit", "model": "", "cls": "wearable",
                    "dev": "Fitbit", "rule": "fitbit", "n": {}}]
     n = ex.sources[0]["n"]
@@ -205,6 +232,24 @@ def align_nights(nights, steps, bpm, step=60, lo=-720, hi=840, window=3, margin=
     within ``window`` days around it. The best shift is kept when it beats every shift at least
     1 h away by ``margin`` and scores at least ``min_score``.
 
+
+    Parameters
+    ----------
+    nights : sequence
+        ``(start minute, end minute, day ordinal)`` for each night.
+    steps, bpm : ndarray
+        UTC minute grids, shape (N, 1440).
+    step : int, default 60
+        Shift grid, in minutes.
+    lo, hi : int, default -720 and 840
+        Shift range, in minutes, local minus UTC.
+    window : int, default 3
+        Nights within this many days share one score curve.
+    margin : float, default 0.1
+        How far a rival shift must fall below the best score.
+    min_score : float, default 0.3
+        Lowest score that still counts as an alignment.
+
     Returns
     -------
     (dict, dict)
@@ -271,6 +316,7 @@ def align_nights(nights, steps, bpm, step=60, lo=-720, hi=840, window=3, margin=
 
 
 def _daily_local(a, folder, prefix, getter):
+    """One local-time daily series, as ``(seconds, value)`` columns."""
     t, v = [], []
     for f in _files(a, folder, prefix):
         try:
@@ -296,17 +342,20 @@ def _mdy(s):
 
 
 def _rhr(a):
+    """Resting heart rate, on the local clock."""
     return _daily_local(a, "Physical Activity", "resting_heart_rate-",
                         lambda r: (_mdy(r["dateTime"][:8]), float(r["value"]["value"] or 0)))
 
 
 def _weight(a, ex):
     # Fitbit writes weight in pounds in the json files, whatever the account unit
+    """Body weight in kilograms. The files store pounds."""
     w = _daily_local(a, "Personal & Account", "weight-", lambda r: (_mdy(r["date"]), float(r["weight"]) * 0.45359237))
     return w
 
 
 def _profile(a, ex):
+    """Birth date, sex, and height from the profile csv."""
     import csv
     import io
     u = ex.userdata
@@ -335,6 +384,7 @@ def _profile(a, ex):
 
 
 def _exercises(a):
+    """Workout dicts from the exercise json files."""
     rows = []
     for f in _files(a, "Physical Activity", "exercise-"):
         try:
@@ -364,12 +414,23 @@ def _exercises(a):
 
 
 def prepare(ex):
-    """Workout rows for :func:`mhealthdata.export.write` (Fitbit workout times are local)."""
+    """Workout rows for :func:`mhealthdata.export.write` (Fitbit workout times are local).
+
+    Parameters
+    ----------
+    ex
+        Parsed Fitbit export. ``workout_rows`` is set on it.
+
+    Returns
+    -------
+    None
+    """
     from mhealthdata import tz as tzm
     names = {v: k for k, v in tzm.TZ_SRC.items()}
     fmt = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
     def workout_rows(idate, tz, tz_src):
+        """Workout rows for the export writer. Times stay on the local clock."""
         rows = []
         for w in ex.workouts:
             tl, te = w["t_local"], w["t_local"] + int(w["duration_s"])
@@ -395,6 +456,25 @@ def prepare(ex):
 
 
 def process(path, out_dir, user=None, localize=False, tz_file=None, **kw):
-    """Fitbit export -> ``out_dir`` (same files as HealthKit)."""
+    """Fitbit export -> ``out_dir`` (same files as HealthKit).
+
+    Parameters
+    ----------
+    path : str
+        Fitbit zip or folder.
+    out_dir : str
+        Folder for the npz files.
+    user : str, optional
+        Name recorded in the summary.
+    localize : bool, default False
+        Put every track on local time.
+    tz_file : str, optional
+        ``motionscope_locations_v1`` file.
+
+    Returns
+    -------
+    dict
+        The run summary from :func:`mhealthdata.export.write`.
+    """
     from mhealthdata.parsers import FitbitLoader
     return FitbitLoader(path).save(out_dir, user=user, localize=localize, tz_file=tz_file)

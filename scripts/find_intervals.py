@@ -10,85 +10,24 @@ from pathlib import Path
 
 import numpy as np
 
+from mhealthdata.utils import fill_gaps, find_intervals
+
 _WEEK = 7 * 1440  # minute-points in one week
 
 
-def find_intervals(x, tol=0, nmin=None, sort=False):
-    """
-    Finds continuous positive intervals in 1d-array.
-    
-    Parameters
-    ----------
-    x : ndarray
-        1D array of non-negative numeric values
-    tol : int, default 0
-        Gap duration tolerance
-    nmin : int or None, default None
-        Minimal length of intervals
-    sort : bool, default False
-        If False - keep interval order by index in the array 
-        If True - sort descending by interval duration
-
-    Returns
-    -------
-    ndarray
-        2D array - N intervals x 2 indices (start, end)
-
-    """
-    assert x.ndim == 1 and not any(x < 0)
-    x_ = fill_gaps(x, tol)
-    x_ = (x_ > 0).astype(int)
-    pad = np.zeros((1))
-    x_ = np.concatenate([pad, x_, pad])
-    x_ = np.diff(x_)
-    idx = np.arange(len(x_))
-    i0 = idx[x_ == 1]
-    i1 = idx[x_ == -1]
-    idx = np.stack([i0,i1]).T
-    if nmin is not None:
-        duration = np.diff(idx, axis=-1).flatten()
-        idx = idx[duration >= nmin]
-    if sort:
-        duration = np.diff(idx, axis=-1).flatten()
-        idx = idx[np.argsort(duration)[::-1]]
-    return idx
-
-
-def fill_gaps(x, gap=None, fill=1):
-    """
-    Fills zero gaps in 1d-array.
-    
-    Parameters
-    ----------
-    x : ndarray
-        1D array of non-negative numeric values
-    gap : int or None, default None
-        Max gap duration (if None - fill all gaps)
-    fill : float, default 1
-        Value to fill zeros
-
-    Returns
-    -------
-    ndarray
-        1D array - arrray with all gaps <= gap filled
-
-    """
-    assert x.ndim == 1 and not any(x < 0)
-    x_ = np.copy(x)
-    if gap is None:
-        x_[~(x>0)] = fill
-    elif gap > 0:
-        x__ = (np.nan_to_num(x) == 0).astype(int)
-        idx = find_intervals(x__)
-        duration = np.diff(idx, axis=-1).flatten()
-        idx = idx[duration <= gap]
-        for i0, i1 in idx:
-            x_[i0:i1] = fill
-    return x_
-
-
 def main(argv=None):
-    """Write intervals of one track to csv. ``argv`` defaults to the command line."""
+    """Write intervals of one track to csv.
+
+    Parameters
+    ----------
+    argv : list of str, optional
+        Arguments, without the program name. The command line is used when omitted.
+
+    Returns
+    -------
+    pathlib.Path
+        The csv that was written.
+    """
     a = parser().parse_args(argv)
     src = Path(a.input).expanduser()
     if not src.is_file():
@@ -110,7 +49,12 @@ def main(argv=None):
 
 
 def parser():
-    """npz in, csv out, track, and the interval parameters."""
+    """Command-line parser: npz in, csv out, and the interval parameters.
+
+    Returns
+    -------
+    argparse.ArgumentParser
+    """
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("-i", "--input", required=True, help="an mhealthdata npz file")
     p.add_argument("-o", "--out", default="",
@@ -140,6 +84,26 @@ def loop_intervals(x, tol=0, nmin=None, sort=False, gap=None, fill=1):
     0 is the first minute of the original track. A start before 0 and an end
     past the track are kept. The same bout is found at both joins; only the
     earlier copy is kept.
+
+    Parameters
+    ----------
+    x : ndarray
+        One track, one value per minute.
+    tol : int, default 0
+        Gap duration passed to :func:`mhealthdata.find_intervals`.
+    nmin : int or None, default None
+        Minimum interval length, in minutes.
+    sort : bool, default False
+        Sort by duration, longest first.
+    gap : int or None, default None
+        Passed to :func:`mhealthdata.fill_gaps` when it is a number.
+    fill : float, default 1
+        Value written into those gaps.
+
+    Returns
+    -------
+    ndarray
+        Shape (N, 2), start and end indexes.
     """
     pad = 2 * 1440
     n = len(x)

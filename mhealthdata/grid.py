@@ -25,7 +25,18 @@ for _code, _rank in SLEEP_RANK.items():
 
 
 def seconds_to_ordinal(t):
-    """UTC seconds -> day ordinal (date.toordinal())."""
+    """UTC seconds -> day ordinal (date.toordinal()).
+
+    Parameters
+    ----------
+    t : array_like
+        UTC seconds.
+
+    Returns
+    -------
+    ndarray of int64
+        Day ordinals (``date.toordinal()``).
+    """
     return np.floor_divide(np.asarray(t, np.int64), SEC_PER_DAY) + EPOCH_ORDINAL
 
 
@@ -88,6 +99,27 @@ def render(track, t0, t1, value, src, idate, max_minutes=MIN_PER_DAY):
 
     Records longer than ``max_minutes`` are cut to that length.
 
+
+    Parameters
+    ----------
+    track : {"steps", "sleep", "bpm"}
+        Which overlap rule to use.
+    t0, t1 : ndarray
+        Record start and end, in seconds on the track's clock.
+    value : ndarray
+        Record value. Sleep values are stage codes.
+    src : ndarray
+        Source index of each record.
+    idate : ndarray
+        Day ordinals of the grid.
+    max_minutes : int, default 1440
+        Longer records are cut to this many minutes.
+
+    Returns
+    -------
+    ndarray
+        Shape (N, 1440), float32. 0 means no data.
+
     Returns
     -------
     ndarray (N, 1440) float32; 0 = no data
@@ -127,6 +159,16 @@ def daily(t0, value, idate):
     """
     Daily values (weight, resting HR, HRV): median per day of ``t0``.
 
+
+    Parameters
+    ----------
+    t0 : ndarray
+        Sample time, in seconds.
+    value : ndarray
+        Sample value.
+    idate : ndarray
+        Day ordinals of the grid.
+
     Returns
     -------
     ndarray (N,) float32; NaN = no data
@@ -150,6 +192,16 @@ def daily(t0, value, idate):
 
 
 def to_uint8(x):
-    """Round and clip to uint8; NaN -> 0 (= no data)."""
+    """Round and clip to uint8; NaN -> 0 (= no data).
+
+    Parameters
+    ----------
+    x : array_like
+        Numeric values. NaN becomes 0.
+
+    Returns
+    -------
+    ndarray of uint8
+    """
     x = np.nan_to_num(np.asarray(x, np.float64), nan=0.0)
     return np.clip(np.rint(x), 0, 255).astype(np.uint8)

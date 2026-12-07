@@ -29,9 +29,25 @@ __all__ = ["Archive", "HealthkitLoader", "ShealthLoader", "FitbitLoader", "Googl
 
 
 class Archive:
-    """Uniform read access to a zip or an extracted folder."""
+    """Uniform read access to a zip or an extracted folder.
+
+    Parameters
+    ----------
+    path : str
+        Zip path or directory. See :meth:`__init__`.
+    """
 
     def __init__(self, path):
+        """Open a zip, or a folder of export files.
+
+        A folder that holds a single zip, and no csv files, is opened as that zip.
+        A folder that holds a single subfolder, and no csv or zip, is opened as that subfolder.
+
+        Parameters
+        ----------
+        path : str
+            Zip path or directory.
+        """
         path = os.path.expanduser(str(path))
         if os.path.isdir(path):
             zips = sorted(f for f in os.listdir(path) if f.lower().endswith(".zip") and not f.startswith("."))
@@ -56,12 +72,29 @@ class Archive:
             self.base.setdefault(n.rsplit("/", 1)[-1], n)
 
     def read(self, name):
+        """Bytes of one member.
+
+        Parameters
+        ----------
+        name : str
+            Path inside the zip or folder.
+
+        Returns
+        -------
+        bytes
+        """
         if self.zf is not None:
             return self.zf.read(name)
         with open(os.path.join(self.path, name), "rb") as f:
             return f.read()
 
     def close(self):
+        """Close the zip when the export was opened from one.
+
+        Returns
+        -------
+        None
+        """
         if self.zf is not None:
             self.zf.close()
 
@@ -71,6 +104,7 @@ _zone_tab = None
 
 
 def _load_zone_tab():
+    """Zone name to country code, from the tzdata zone table. Loaded once."""
     global _zone_tab
     if _zone_tab is not None:
         return _zone_tab
@@ -96,7 +130,18 @@ def _load_zone_tab():
 
 
 def zone_place(zone):
-    """'Europe/Madrid' -> ('ES', 'Madrid'); unknown -> (None, None)."""
+    """'Europe/Madrid' -> ('ES', 'Madrid'); unknown -> (None, None).
+
+    Parameters
+    ----------
+    zone : str
+        IANA zone name, such as ``Europe/Madrid``.
+
+    Returns
+    -------
+    tuple
+        ``(country code, city)``. Unknown zones give ``(None, None)``.
+    """
     if not zone:
         return None, None
     cc = _load_zone_tab().get(zone)
@@ -105,6 +150,12 @@ def zone_place(zone):
 
 
 def gps_available():
+    """Whether ``timezonefinder`` can be imported.
+
+    Returns
+    -------
+    bool
+    """
     try:
         import timezonefinder  # noqa: F401
         return True
@@ -116,7 +167,18 @@ _tf = None
 
 
 def gps_zone(lat, lon):
-    """Zone name at a point, or None without ``timezonefinder``."""
+    """Zone name at a point, or None without ``timezonefinder``.
+
+    Parameters
+    ----------
+    lat, lon : float
+        WGS84 point.
+
+    Returns
+    -------
+    str or None
+        IANA zone name, or None when ``timezonefinder`` is not installed.
+    """
     global _tf
     if _tf is None:
         try:
@@ -131,6 +193,17 @@ def gps_places(points):
     """
     [(lat, lon), …] -> [(country code, city), …] with ``reverse_geocoder``
     (nearest GeoNames place with population > 1000); (None, None) without it.
+
+    Parameters
+    ----------
+    points : sequence of (float, float)
+        ``(lat, lon)`` pairs.
+
+    Returns
+    -------
+    list of tuple
+        ``(country code, city)`` for each point, or ``(None, None)`` when
+        ``reverse_geocoder`` is not installed.
     """
     if not points:
         return []
@@ -146,6 +219,12 @@ def gps_places(points):
 def gpx_summary(fh):
     """
     Median point and first time of a GPX track.
+
+
+    Parameters
+    ----------
+    fh
+        Open GPX file, binary or text.
 
     Returns
     -------
@@ -193,6 +272,7 @@ class _Loader:
     platform = None
 
     def __init__(self, path, progress=False, **kw):
+        """Parse the export once and remember how long that took."""
         self.path = os.path.expanduser(str(path))
         t = time.time()
         self._ex = self._read(self.path, progress=progress, **kw)
@@ -200,22 +280,48 @@ class _Loader:
         self._devices = None
 
     def _read(self, path, progress=False, **kw):
+        """Read the export. Each platform loader implements this."""
         raise NotImplementedError
 
     @property
     def clocks(self):
+        """Clock of each raw track, before localize.
+
+        Returns
+        -------
+        dict
+            Track name -> ``"UTC"`` or ``"Local"``.
+        """
         return dict(self._ex.clocks)
 
     @property
     def userdata(self):
+        """Birth date, sex, height, and the other non-identifying fields.
+
+        Returns
+        -------
+        dict
+        """
         return dict(self._ex.userdata)
 
     @property
     def sources(self):
+        """One dict per data source, including its device class and name.
+
+        Returns
+        -------
+        list of dict
+        """
         return list(self._ex.sources)
 
     @property
     def warnings(self):
+        """Problems found while reading the export.
+
+        Returns
+        -------
+        list of str
+        """
         return list(self._ex.warnings)
 
     @property
@@ -223,6 +329,11 @@ class _Loader:
         """
         Names accepted by :meth:`get_device_data`: the groups ``All``, ``Mobile``, ``Wearable``,
         ``Mobapp``, then one name per device that has data.
+
+        Returns
+        -------
+        list of str
+            ``All``, ``Mobile``, ``Wearable``, ``Mobapp``, then one name per device that has data.
         """
         if self._devices is None:
             arrays, info = export.build_arrays(self._ex)
@@ -266,12 +377,38 @@ class _Loader:
         return data
 
     def save_device_npz(self, output_file, device="All", **kw):
-        """Save :meth:`get_device_data` to a compressed npz file; keyword arguments are passed on."""
+        """Save :meth:`get_device_data` to a compressed npz file; keyword arguments are passed on.
+
+        Parameters
+        ----------
+        output_file : str
+            Path of the npz file.
+        device : str, default "All"
+            One of :attr:`devices`.
+        **kw
+            Passed on to :meth:`get_device_data` (``localize``, ``tz_file``).
+
+        Returns
+        -------
+        None
+        """
         export.save_npz(os.path.expanduser(str(output_file)), self.get_device_data(device, **kw))
 
     def save(self, out_dir, user=None, localize=False, tz_file=None):
         """
         Write one ``.npz`` per group and device into ``out_dir``, as ``python -m mhealthdata`` does.
+
+
+        Parameters
+        ----------
+        out_dir : str
+            Folder for the npz files.
+        user : str, optional
+            Name recorded in the summary.
+        localize : bool, default False
+            Put every track on local time.
+        tz_file : str, optional
+            ``motionscope_locations_v1`` file.
 
         Returns
         -------
@@ -282,6 +419,7 @@ class _Loader:
                             t_parse=self._t_parse)
 
     def __repr__(self):
+        """The class name and the export path."""
         return f"{type(self).__name__}({self.path!r})"
 
 
@@ -303,6 +441,7 @@ class HealthkitLoader(_Loader):
     platform = "healthkit"
 
     def _read(self, path, progress=False, device_map=None):
+        """Parse the Apple Health export, its routes, and its device classes."""
         from mhealthdata import healthkit
         hk = healthkit.parse_export(path, progress=progress)
         n_routes = healthkit.read_routes(path, hk)
@@ -318,11 +457,19 @@ class ShealthLoader(_Loader):
     Samsung Health export (zip or the unzipped ``samsunghealth_<user>_<time>`` folder).
     Raw clocks: steps local, sleep and bpm UTC. Missing daily offsets are filled
     from the wearable minute tracks when that group has any, and from All otherwise.
+
+    Parameters
+    ----------
+    path : str
+        Zip or the unzipped folder.
+    progress : bool, default False
+        Accepted for the shared constructor. This reader does not draw a bar.
     """
 
     platform = "samsung"
 
     def _read(self, path, progress=False):
+        """Parse the Samsung Health export."""
         from mhealthdata import samsung
         ex = samsung.parse_export(path)
         samsung.prepare(ex)
@@ -335,11 +482,19 @@ class GoogleHealthLoader(_Loader):
     sleep and bpm are UTC. Daily offsets come from the stamp on sleep stages and
     exercises, then from workout GPS. Older sleep sessions stamped ``+00:00`` are
     local times and are shifted with a nearby stamp.
+
+    Parameters
+    ----------
+    path : str
+        Takeout zip or folder.
+    progress : bool, default False
+        Show a progress bar while reading.
     """
 
     platform = "googlehealth"
 
     def _read(self, path, progress=False):
+        """Parse the Google Health Takeout."""
         from mhealthdata import googlehealth
         ex = googlehealth.parse_export(path, progress=progress)
         googlehealth.prepare(ex)
@@ -351,11 +506,19 @@ class FitbitLoader(_Loader):
     Fitbit export (``MyFitbitData.zip`` or its folder). Raw clocks: steps and bpm UTC,
     sleep local. Missing daily offsets are filled by lining those tracks up, using
     the wearable group when it has data and All otherwise.
+
+    Parameters
+    ----------
+    path : str
+        ``MyFitbitData`` zip or its folder.
+    progress : bool, default False
+        Accepted for the shared constructor. This reader does not draw a bar.
     """
 
     platform = "fitbit"
 
     def _read(self, path, progress=False):
+        """Parse the Fitbit export."""
         from mhealthdata import fitbit
         ex = fitbit.parse_export(path)
         fitbit.prepare(ex)
@@ -363,7 +526,14 @@ class FitbitLoader(_Loader):
 
 
 def get_sleep_dict():
-    """Code in the ``sleep`` array -> stage name."""
+    """Code in the ``sleep`` array -> stage name.
+
+    Returns
+    -------
+    dict
+        Integer code to ``none``, ``awake``, ``in_bed``, ``rem``, ``restless``,
+        ``light``, ``asleep``, or ``deep``.
+    """
     return {
         0: "none",
         1: "awake",
@@ -377,7 +547,14 @@ def get_sleep_dict():
 
 
 def get_tz_src_dict():
-    """Code in the ``tz_src`` array -> where that day's offset came from."""
+    """Code in the ``tz_src`` array -> where that day's offset came from.
+
+    Returns
+    -------
+    dict
+        Integer code to ``none``, ``record``, ``tag``, ``gps``, ``export``,
+        ``aligned``, ``file``, or ``guessed``.
+    """
     return {v: k for k, v in tzm.TZ_SRC.items()}
 
 

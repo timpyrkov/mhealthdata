@@ -32,6 +32,7 @@ def parser():
 
 
 def report(run):
+    """Print the day span, the file count, and any warnings."""
     print(f"{run['n_days']} days, {run['first_day']} .. {run['last_day']}")
     print(f"{len(run['files'])} files, {run['seconds_total']} s")
     for w in run.get("warnings") or []:

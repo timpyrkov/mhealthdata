@@ -14,9 +14,11 @@ import argparse
 
 
 def _platforms():
+    """Platform name to its reader, a detector, and the help line."""
     from mhealthdata import healthkit, samsung, fitbit, googlehealth
 
     def hk_ok(p):
+        """True when the path holds an Apple Health export."""
         try:
             healthkit.find_export_xml(p)
             return True
@@ -48,6 +50,13 @@ def _user_dirs(path, detect):
 
 
 def main(argv=None):
+    """Read one platform's export and write its npz files.
+
+    Parameters
+    ----------
+    argv : list of str, optional
+        Arguments, without the program name. The command line is used when omitted.
+    """
     platforms = _platforms()
     ap = argparse.ArgumentParser(prog="python -m mhealthdata",
                                  description="Wearable exports -> minute-wise npz files")

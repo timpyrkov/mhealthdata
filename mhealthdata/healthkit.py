@@ -73,6 +73,7 @@ class HealthkitExport:
     """
 
     def __init__(self):
+        """Start an empty export."""
         self.records = {}
         self.sources = []
         self.tz_tags = defaultdict(Counter)
@@ -91,6 +92,12 @@ class HealthkitExport:
 def find_export_xml(path):
     """
     Locate ``export.xml`` inside a zip, a folder holding a zip, or an extracted folder.
+
+
+    Parameters
+    ----------
+    path : str
+        Zip, a folder holding one zip, or a folder that already contains ``export.xml``.
 
     Returns
     -------
@@ -131,11 +138,13 @@ def _member_name(name):
 
 
 def _is_export_xml(name):
+    """True when this zip member is the export xml."""
     name = _member_name(name).lower()
     return name.endswith(".xml") and not name.endswith("_cda.xml") and not name.startswith(".")
 
 
 def _xml_candidates(names):
+    """Member names that may be ``export.xml``."""
     return sorted(n for n in names if _is_export_xml(n))
 
 
@@ -174,10 +183,12 @@ class _Columns:
     CHUNK = 500_000
 
     def __init__(self):
+        """Start an empty column buffer."""
         self.t0, self.t1, self.off, self.value, self.src = [], [], [], [], []
         self.chunks = []
 
     def add(self, t0, t1, off, value, src):
+        """Append one sample to the buffer."""
         self.t0.append(t0)
         self.t1.append(t1)
         self.off.append(off)
@@ -187,6 +198,7 @@ class _Columns:
             self.flush()
 
     def flush(self):
+        """Turn the buffer into numpy columns and clear it."""
         if not self.t0:
             return
         off = np.array(self.off, dtype=np.int64)
@@ -198,6 +210,7 @@ class _Columns:
         self.t0, self.t1, self.off, self.value, self.src = [], [], [], [], []
 
     def result(self):
+        """Columns collected so far."""
         self.flush()
         if not self.chunks:
             return dict(t0=np.zeros(0, np.int64), t1=np.zeros(0, np.int64),
@@ -211,6 +224,7 @@ def _iso(s):
 
 
 def _unit_factor(track, unit):
+    """Scale a HealthKit unit onto the unit stored for this track."""
     if track == "weight":
         return {"kg": 1.0, "g": 0.001, "lb": 0.45359237, "st": 6.35029318}.get(unit)
     if track == "height":
@@ -260,8 +274,12 @@ def parse_export(path, progress=False):
 
     def tracked(f):
         # wrap file object to update progress bar
+        """File object that advances the progress bar as it is read."""
         class R:
+            """File wrapper that reports how many bytes were read."""
+
             def read(self, n=-1):
+                """Read bytes and add their length to the progress bar."""
                 b = f.read(n)
                 if bar is not None:
                     bar.update(len(b))
@@ -312,6 +330,7 @@ def parse_export(path, progress=False):
 
 
 def _add_record(el, track, hk, cols, src_index, src_counts, unknown_sleep, bad_units, offsets):
+    """One Record element into the column buffer."""
     s, e = el.get("startDate"), el.get("endDate") or el.get("startDate")
     if not s:
         return
@@ -352,6 +371,7 @@ def _add_record(el, track, hk, cols, src_index, src_counts, unknown_sleep, bad_u
 
 
 def _add_workout(el, hk):
+    """One Workout element onto the export."""
     w = dict(el.attrib)
     for c in el:
         if c.tag == "MetadataEntry":
@@ -382,6 +402,7 @@ def _add_workout(el, hk):
 
 
 def _finish_userdata(hk, offsets):
+    """Profile fields and the export's own offset."""
     u = hk.userdata
     if offsets:
         off = offsets.most_common(1)[0][0]
@@ -435,6 +456,7 @@ KNOWN_WEARABLES = {
 
 
 def _app_name(source):
+    """App name from a HealthKit source string."""
     s = source.strip().lower()
     if s in KNOWN_APPS:
         return KNOWN_APPS[s]
@@ -443,6 +465,7 @@ def _app_name(source):
 
 
 def _vendor(text):
+    """Manufacturer from a device string."""
     t = text.lower()
     for k, v in KNOWN_WEARABLES.items():
         if k in t:
@@ -451,6 +474,7 @@ def _vendor(text):
 
 
 def _safe_name(s):
+    """Device label safe to use as a file name."""
     s = re.sub(r"[^\w+]+", "_", s, flags=re.UNICODE).strip("_")
     return s or "unknown"
 
@@ -473,6 +497,17 @@ def classify_sources(sources, device_map=None):
     9. anything else -> mobapp
 
     Adds keys ``cls``, ``dev`` and ``rule`` to each entry (in place) and returns the list.
+
+    Parameters
+    ----------
+    sources : list of dict
+        Source entries. ``cls`` and ``dev`` are written in place.
+    device_map : dict or str, optional
+        Source name to class, or ``[class, device]``. A dict or a JSON file.
+
+    Returns
+    -------
+    None
     """
     device_map = device_map or {}
     by_name = defaultdict(set)
@@ -522,6 +557,7 @@ def classify_sources(sources, device_map=None):
 
 
 def _model_class(s):
+    """Device model to ``mobile``, ``wearable``, or ``mobapp``."""
     model = (s.get("model") or "").lower()
     if not model:
         return None
@@ -572,7 +608,17 @@ def process(path, out_dir, user=None, localize=False, tz_file=None, device_map=N
 
 
 def prepare(hk):
-    """Fill the platform-neutral fields used by :mod:`mhealthdata.export`."""
+    """Fill the platform-neutral fields used by :mod:`mhealthdata.export`.
+
+    Parameters
+    ----------
+    hk
+        Parsed Apple Health export. The fields :mod:`mhealthdata.export` reads are set on it.
+
+    Returns
+    -------
+    None
+    """
     from mhealthdata import grid, tz as tzm
     hk.platform = "healthkit"
     hk.clocks = {"steps": "UTC", "sleep": "UTC", "bpm": "UTC"}
@@ -604,6 +650,18 @@ def read_routes(path, hk):
 
     Keeps only the median point (in memory), its zone and its country/city;
     coordinates are never written out.
+
+    Parameters
+    ----------
+    path : str
+        The same zip or folder passed to :func:`parse_export`.
+    hk
+        Parsed export. Each workout with a route gains a ``_route`` summary.
+
+    Returns
+    -------
+    int
+        How many routes were read.
     """
     from mhealthdata import parsers
     todo = [w for w in hk.workouts if w.get("route_file")]
@@ -644,6 +702,22 @@ def day_places(hk, idate, tz, tz_src, tz_file=None):
     """
     Per-day place: {row: (tz_name, country, city, source)} from the observed evidence.
     Priority: user file > GPS > HKTimeZone tag.
+
+    Parameters
+    ----------
+    hk
+        Parsed export, including route summaries.
+    idate : ndarray
+        Day ordinals.
+    tz, tz_src : ndarray
+        Daily offset and its source. Used to know which days already have a zone.
+    tz_file : str, optional
+        ``motionscope_locations_v1`` file. Its days win.
+
+    Returns
+    -------
+    dict
+        Row index to ``(zone name, country, city, source)``.
     """
     from mhealthdata import parsers, tz as tzm
     i0, n = int(idate[0]), len(idate)
@@ -669,10 +743,12 @@ def day_places(hk, idate, tz, tz_src, tz_file=None):
 
 
 def _ordinal(t):
+    """Seconds to a day ordinal."""
     return t // 86400 + 719163
 
 
 def _num(s):
+    """A float, or None when the text is empty or not a number."""
     try:
         return float(str(s).split()[0])
     except (TypeError, ValueError, IndexError):
@@ -680,6 +756,7 @@ def _num(s):
 
 
 def _conv(value, unit, table):
+    """Convert ``value`` with ``table``, leaving it unchanged when the unit is unknown."""
     v = _num(value)
     if v is None:
         return None
@@ -696,6 +773,7 @@ _LEN = {"cm": 0.01, "m": 1.0, "ft": 0.3048, "in": 0.0254, "km": 1000.0}
 
 
 def _temperature_c(s):
+    """Temperature text to degrees Celsius."""
     v = _num(s)
     if v is None:
         return None
@@ -703,7 +781,20 @@ def _temperature_c(s):
 
 
 def workout_rows(hk, idate, tz, tz_src):
-    """One dict per workout. Coordinates are not copied onto the dict."""
+    """One dict per workout. Coordinates are not copied onto the dict.
+
+    Parameters
+    ----------
+    hk
+        Parsed export.
+    idate, tz, tz_src : ndarray
+        Day grid and the daily offset.
+
+    Returns
+    -------
+    list of dict
+        One dict per workout. Coordinates stay off the dict.
+    """
     from mhealthdata import tz as tzm
     names = {v: k for k, v in tzm.TZ_SRC.items()}
     i0 = int(idate[0])
@@ -778,4 +869,5 @@ def workout_rows(hk, idate, tz, tz_src):
 
 
 def _r(v, nd):
+    """Rounded float as text, or an empty string when the value is missing."""
     return "" if v is None else round(v, nd)

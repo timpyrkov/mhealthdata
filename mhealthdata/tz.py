@@ -38,7 +38,17 @@ _zone_cache = {}
 
 
 def zone(name):
-    """ZoneInfo or None for unknown names."""
+    """ZoneInfo or None for unknown names.
+
+    Parameters
+    ----------
+    name : str
+        IANA zone name.
+
+    Returns
+    -------
+    zoneinfo.ZoneInfo or None
+    """
     if name not in _zone_cache:
         try:
             _zone_cache[name] = ZoneInfo(name)
@@ -48,7 +58,20 @@ def zone(name):
 
 
 def zone_offset(name, day):
-    """UTC offset in minutes of zone ``name`` at 12:00 UTC of day ordinal ``day``; None if unknown zone."""
+    """UTC offset in minutes of zone ``name`` at 12:00 UTC of day ordinal ``day``; None if unknown zone.
+
+    Parameters
+    ----------
+    name : str
+        IANA zone name.
+    day : int
+        Day ordinal. The offset is taken at 12:00 UTC.
+
+    Returns
+    -------
+    int or None
+        Minutes, local minus UTC. None when the zone is unknown.
+    """
     z = zone(name)
     if z is None:
         return None
@@ -57,11 +80,33 @@ def zone_offset(name, day):
 
 
 def empty_tz(n):
+    """An unknown offset for each day, and a zero source code.
+
+    Parameters
+    ----------
+    n : int
+        Number of days.
+
+    Returns
+    -------
+    tuple of ndarray
+        ``tz`` int16, filled with ``TZ_NONE``, and ``tz_src`` uint8 zeros.
+    """
     return np.full(n, TZ_NONE, np.int16), np.zeros(n, np.uint8)
 
 
 def as_tz(tz):
-    """Copy ``tz`` as int16 minutes. A floating NaN becomes ``TZ_NONE``."""
+    """Copy ``tz`` as int16 minutes. A floating NaN becomes ``TZ_NONE``.
+
+    Parameters
+    ----------
+    tz : array_like
+        Offsets in minutes. A floating NaN becomes ``TZ_NONE``.
+
+    Returns
+    -------
+    ndarray of int16
+    """
     a = np.asarray(tz)
     if np.issubdtype(a.dtype, np.floating):
         out = np.full(a.shape, TZ_NONE, np.int16)
@@ -96,7 +141,18 @@ def set_evidence(tz, tz_src, idate, values, kind, override=False):
 
 
 def offsets_from_zone_counts(zone_counts):
-    """{day: Counter(zone name -> n)} -> {day: offset minutes} using the most frequent known zone."""
+    """{day: Counter(zone name -> n)} -> {day: offset minutes} using the most frequent known zone.
+
+    Parameters
+    ----------
+    zone_counts : dict
+        Day ordinal to a counter of zone names.
+
+    Returns
+    -------
+    dict
+        Day ordinal to offset in minutes, using the most frequent known zone.
+    """
     out = {}
     for day, cnt in zone_counts.items():
         for name, _ in cnt.most_common():
@@ -112,7 +168,20 @@ def offsets_from_zone_counts(zone_counts):
 # ----------------------------------------------------------------------------
 
 def load_tz_file(path, idate):
-    """Per-day offsets from a ``motionscope_locations_v1`` file: {day ordinal: minutes}."""
+    """Per-day offsets from a ``motionscope_locations_v1`` file: {day ordinal: minutes}.
+
+    Parameters
+    ----------
+    path : str
+        ``motionscope_locations_v1`` JSON file.
+    idate : ndarray
+        Day ordinals to cover.
+
+    Returns
+    -------
+    dict
+        Day ordinal to offset in minutes.
+    """
     return {day: zone_offset(e["tz"], day) for day, e in tz_file_days(path, idate).items()}
 
 
@@ -124,6 +193,14 @@ def tz_file_days(path, idate):
     same list the shorter one wins; on equal length the later start wins. If an
     entry has no ``tz`` but has ``lat``/``lon``, the zone is looked up with the
     optional ``timezonefinder`` package.
+
+
+    Parameters
+    ----------
+    path : str
+        ``motionscope_locations_v1`` JSON file.
+    idate : ndarray
+        Day ordinals to cover.
 
     Returns
     -------
@@ -152,6 +229,7 @@ def tz_file_days(path, idate):
 
 
 def _zone_from_latlon(lat, lon):
+    """Zone name at this point, or None when the coordinates or timezonefinder are missing."""
     if lat is None or lon is None:
         return None
     try:
@@ -170,6 +248,11 @@ def fill_nearest(tz, tz_src):
     Fill unknown days (``TZ_NONE``) with the nearest observed day's offset (earlier day wins on a tie).
 
     Returns new arrays; filled days get ``tz_src = guessed``.
+
+    Parameters
+    ----------
+    tz, tz_src : ndarray
+        Daily offset and its source. Unknown days are ``TZ_NONE``.
     """
     tz = as_tz(tz)
     tz_src = np.array(tz_src, np.uint8)
@@ -182,7 +265,18 @@ def fill_nearest(tz, tz_src):
 
 
 def nearest_known(known):
-    """For every position, the index of the nearest True in ``known`` (earlier wins on a tie)."""
+    """For every position, the index of the nearest True in ``known`` (earlier wins on a tie).
+
+    Parameters
+    ----------
+    known : array_like of bool
+        True where a value was observed.
+
+    Returns
+    -------
+    ndarray of int
+        For each position, the index of the nearest True. An earlier index wins a tie.
+    """
     idx = np.flatnonzero(known)
     pos = np.arange(len(known))
     j = np.searchsorted(idx, pos)
@@ -202,6 +296,20 @@ def shift_track(x, offsets, track):
     grid are dropped. Where two UTC minutes land on the same local minute (westward
     move, DST fall-back) they are merged: steps summed, bpm averaged, sleep → most
     detailed stage. Local minutes that no UTC minute maps to stay 0.
+
+    Parameters
+    ----------
+    x : ndarray
+        UTC track, shape (N, 1440).
+    offsets : array_like
+        One local-minus-UTC offset, in minutes, per row.
+    track : {"steps", "sleep", "bpm"}
+        How two UTC minutes that land on one local minute are merged.
+
+    Returns
+    -------
+    ndarray
+        Local track, same shape and dtype as ``x``.
     """
     N = x.shape[0]
     size = N * MIN_PER_DAY

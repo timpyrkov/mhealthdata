@@ -58,6 +58,7 @@ def _days_from_civil(y, m, d):
 
 
 def _ordinal(unix):
+    """Unix seconds to a day ordinal."""
     return unix // 86400 + EPOCH_ORD
 
 
@@ -89,6 +90,7 @@ def _activity(name):
 
 
 def _classify(name):
+    """Data-source name to ``mobile``, ``wearable``, or ``mobapp``."""
     n = name.lower()
     if "mobiletrack" in n or n in ("phone", "iphone"):
         return "mobile"
@@ -102,6 +104,7 @@ def _classify(name):
 
 
 def _num(text):
+    """A float, or None when the text is empty or not a number."""
     try:
         v = float(text)
     except (TypeError, ValueError):
@@ -110,11 +113,15 @@ def _num(text):
 
 
 class _Sources:
+    """Data-source index for one Google Health Takeout."""
+
     def __init__(self):
+        """Start with no data sources."""
         self.index = {}
         self.list = []
 
     def get(self, name, cls=None):
+        """Source index for this name, creating the entry on first use."""
         name = (name or "").strip() or "unknown"
         i = self.index.get(name)
         if i is not None:
@@ -129,24 +136,38 @@ class _Sources:
         return self.index[name]
 
     def wearable_ids(self):
+        """Indexes of sources whose class is wearable."""
         return [i for i, s in enumerate(self.list) if s["cls"] == "wearable"]
 
 
 def _empty():
+    """Empty ``t0``, ``t1``, ``value``, and ``src`` columns."""
     return dict(t0=np.zeros(0, np.int64), t1=np.zeros(0, np.int64),
                 value=np.zeros(0, np.float32), src=np.zeros(0, np.int32))
 
 
 def _names(a, pred):
+    """Archive member names that match ``pred``, skipping macOS metadata."""
     return sorted(n for n in a.names if "__MACOSX" not in n and not n.endswith("/") and pred(n))
 
 
 def _base(n):
+    """File name with the directories removed."""
     return n.rsplit("/", 1)[-1]
 
 
 def is_googlehealth_export(path):
-    """True when ``path`` holds a Google Health Takeout (zip or folder)."""
+    """True when ``path`` holds a Google Health Takeout (zip or folder).
+
+    Parameters
+    ----------
+    path : str
+        Takeout zip or folder.
+
+    Returns
+    -------
+    bool
+    """
     try:
         a = Archive(path)
     except Exception:
@@ -163,6 +184,20 @@ def is_googlehealth_export(path):
 
 
 def parse_export(path, progress=False):
+    """Read a Google Health Takeout into the platform-neutral structure.
+
+    Parameters
+    ----------
+    path : str
+        Takeout zip or folder.
+    progress : bool, default False
+        Show a progress bar while reading.
+
+    Returns
+    -------
+    HealthkitExport
+        Records, sources, clocks, and time-zone evidence.
+    """
     a = Archive(path)
     ex = HealthkitExport()
     ex.platform = "googlehealth"
@@ -175,6 +210,7 @@ def parse_export(path, progress=False):
 
 
 def _progress(files, progress, desc):
+    """Wrap ``files`` in a progress bar when ``progress`` is set."""
     if not progress or not files:
         return files
     from tqdm import tqdm
@@ -182,6 +218,7 @@ def _progress(files, progress, desc):
 
 
 def _parse(a, ex, progress):
+    """Fill one export from the Takeout csv files."""
     srcs = _Sources()
     ex.sources = srcs.list
 
@@ -253,6 +290,7 @@ def _read_series(a, srcs, pred, progress, desc):
 
 
 def _unpack(matches, srcs):
+    """Parsed minute rows to time, value, and source arrays."""
     n = len(matches)
     y = np.empty(n, np.int64)
     mo = np.empty(n, np.int64)
@@ -291,6 +329,7 @@ def _bin_minutes(sec, val, src):
 
 
 def _finish_series(parts, span, mean):
+    """Join per-file minute bins into ``t0``, ``t1``, ``value``, and ``src``."""
     if not parts:
         return _empty()
     t = np.concatenate([p[0] for p in parts])
@@ -305,6 +344,7 @@ def _finish_series(parts, span, mean):
 
 
 def _merge_bins(t, sums, counts, src):
+    """Sum bins that land on the same minute, keeping one source."""
     order = np.lexsort((t, src))
     t, sums, counts, src = t[order], sums[order], counts[order], src[order]
     change = np.empty(len(t), bool)
@@ -315,6 +355,7 @@ def _merge_bins(t, sums, counts, src):
 
 
 def _csv_rows(a, pred):
+    """Rows from every csv member that matches ``pred``."""
     rows = []
     for n in _names(a, pred):
         try:
@@ -332,6 +373,7 @@ def _read_sleep(a, ex):
     sid_of = {}
 
     def sid_index(text):
+        """Stable index of one sleep-session id."""
         text = text or ""
         i = sid_of.get(text)
         if i is None:
@@ -403,6 +445,7 @@ def _vote_stages(votes, stages):
 
 
 def _vote_spans(votes, rows):
+    """Count each session's offset on the days it covers."""
     for r in rows:
         off = r.get("off")
         if off is None or not r.get("trusted", True):
@@ -414,10 +457,12 @@ def _vote_spans(votes, rows):
 
 
 def _majority(votes):
+    """The offset with the most votes, or None when the day has none."""
     return {d: c.most_common(1)[0][0] for d, c in votes.items() if c}
 
 
 def _nearby(known, day):
+    """Nearest known offset, looking at most one day away."""
     for d in (int(day), int(day) + 1, int(day) - 1):
         if d in known:
             return known[d]
@@ -459,6 +504,7 @@ def _sleep_records(stages, sessions, srcs, bpm, steps):
 
 
 def _sorted_points(rec):
+    """Points of one record in time order."""
     t, src = rec["t0"], rec["src"]
     if len(t) == 0:
         return t, src
@@ -507,6 +553,7 @@ def _mode_src(points, t0, t1, allowed):
 
 
 def _read_exercises(a):
+    """Read the exercise sessions."""
     rows = []
     for row in _csv_rows(a, lambda n: _base(n).startswith("UserExercises") and n.endswith(".csv")):
         a0, a1 = _unix(row.get("exercise_start")), _unix(row.get("exercise_end"))
@@ -531,6 +578,7 @@ def _read_exercises(a):
 
 
 def _assign_workouts(exercises, srcs, bpm, steps):
+    """Give each exercise the wearable that was measuring heart rate then."""
     who = _assign_many([e["t0"] for e in exercises], [e["t1"] for e in exercises], bpm, steps, srcs)
     out = []
     for e, i in zip(exercises, who):
@@ -564,6 +612,7 @@ def _dominant_wearable(bpm, wearable_ids):
 
 
 def _daily_series(a, srcs, filename, column, bpm):
+    """One daily column, attributed to the wearable that recorded heart rate."""
     rows = _csv_rows(a, lambda n: _base(n) == filename)
     if not rows:
         return _empty()
@@ -588,6 +637,7 @@ def _daily_series(a, srcs, filename, column, bpm):
 
 
 def _weight(a, srcs):
+    """Weight records."""
     rows = _csv_rows(a, lambda n: _base(n) == "weight.csv" and "/Weight/" in n)
     t0, val, src = [], [], []
     for row in rows:
@@ -605,6 +655,7 @@ def _weight(a, srcs):
 
 
 def _read_gps(a):
+    """Route points from the Takeout."""
     sec, lat, lon = [], [], []
     for n in _names(a, lambda name: _base(name).startswith("gps_location_") and name.endswith(".csv")):
         for t in _RX_GPS.findall(a.read(n)):
@@ -637,6 +688,7 @@ def _read_gps(a):
 
 
 def _profile(a, ex):
+    """Birth date, sex, and height from the profile."""
     u = ex.userdata
     rows = _csv_rows(a, lambda n: _base(n) == "user_profile.csv")
     row = rows[0] if rows else {}
@@ -662,6 +714,7 @@ def _profile(a, ex):
 
 
 def _tally(ex):
+    """Record counts on each source."""
     for s in ex.sources:
         s["n"] = Counter()
     for track, rec in ex.records.items():
@@ -672,6 +725,7 @@ def _tally(ex):
 
 
 def _f(v, nd):
+    """Rounded float as text, or an empty string when the value is missing."""
     if v is None:
         return ""
     try:
@@ -682,7 +736,17 @@ def _f(v, nd):
 
 
 def prepare(ex):
-    """GPS evidence, workout rows and per-day zone names for :func:`mhealthdata.export.write`."""
+    """GPS evidence, workout rows and per-day zone names for :func:`mhealthdata.export.write`.
+
+    Parameters
+    ----------
+    ex
+        Parsed Takeout. Route evidence, ``workout_rows``, and ``day_places`` are set on it.
+
+    Returns
+    -------
+    None
+    """
     import datetime as dt
     from mhealthdata import tz as tzm, parsers
     for g in ex.gps:
@@ -699,12 +763,14 @@ def prepare(ex):
     fmt = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
     def _route(w):
+        """Route summary stored on one workout."""
         for g in ex.gps:
             if w["t0"] < g["t1"] and g["t0"] < w["t1"]:
                 return g
         return None
 
     def workout_rows(idate, tz, tz_src):
+        """Workout rows for the export writer."""
         rows = []
         for w in ex.workouts:
             r = _route(w) or {}
@@ -725,6 +791,7 @@ def prepare(ex):
         return rows
 
     def day_places(idate, tz, tz_src, tz_file):
+        """Zone name for each day that has a route or a stamped offset."""
         i0, n = int(idate[0]), len(idate)
         out = {}
         for g in placed:
@@ -743,7 +810,28 @@ def prepare(ex):
 
 
 def process(path, out_dir, user=None, localize=False, tz_file=None, progress=False, **kw):
-    """Google Health Takeout -> ``out_dir`` (same files as the other platforms)."""
+    """Google Health Takeout -> ``out_dir`` (same files as the other platforms).
+
+    Parameters
+    ----------
+    path : str
+        Takeout zip or folder.
+    out_dir : str
+        Folder for the npz files.
+    user : str, optional
+        Name recorded in the summary.
+    localize : bool, default False
+        Put every track on local time.
+    tz_file : str, optional
+        ``motionscope_locations_v1`` file.
+    progress : bool, default False
+        Show a progress bar while reading.
+
+    Returns
+    -------
+    dict
+        The run summary from :func:`mhealthdata.export.write`.
+    """
     from mhealthdata.parsers import GoogleHealthLoader
     return GoogleHealthLoader(path, progress=progress).save(
         out_dir, user=user, localize=localize, tz_file=tz_file)
