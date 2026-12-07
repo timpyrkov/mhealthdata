@@ -253,8 +253,12 @@ def align_nights(nights, steps, bpm, step=60, lo=-720, hi=840, window=3, margin=
             stats["no_data"] += 1
             continue
         near = np.abs(days - day) <= window
-        with np.errstate(all="ignore"):
-            c = np.nanmean(curves[near], axis=0)
+        block = curves[near]
+        finite = np.isfinite(block)
+        count = finite.sum(axis=0)
+        total = np.where(finite, block, 0.0).sum(axis=0)
+        c = np.full(block.shape[1], np.nan)
+        np.divide(total, count, out=c, where=count > 0)
         j = int(np.nanargmax(c))
         far = np.abs(shifts - shifts[j]) >= 60
         rival = np.nanmax(c[far]) if np.isfinite(c[far]).any() else -np.inf

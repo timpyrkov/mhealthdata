@@ -15,8 +15,8 @@ Documentation
    :maxdepth: 2
    :caption: Examples
 
+   examples
    scripts
-   notebook/example
 
 
 Indices and tables

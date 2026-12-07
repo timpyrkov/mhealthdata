@@ -5,6 +5,7 @@ Platform-neutral writer: parsed export -> npz files.
 A parsed export (HealthKit, Samsung, Fitbit, Google Health) provides:
 
 - ``platform``: "healthkit", "samsung", "fitbit", "googlehealth"
+  (written in metadata as HealthKit, SamsungHealth, Fitbit, GoogleHealth)
 - ``records``: track -> dict of numpy columns ``t0``, ``t1`` (int64 seconds), ``value``, ``src``
   for tracks steps, sleep, bpm, rhr, hrv, weight (and height)
 - ``clocks``: track -> "UTC" or "Local" (the clock of ``t0``/``t1`` for minute tracks)
@@ -32,6 +33,13 @@ GROUPS = ("All", "Mobile", "Wearable", "Mobapp")
 NPZ_KEYS = ("idate", "steps", "sleep", "bpm", "rhr", "hrv", "weight", "workout", "location", "tz", "tz_src", "metadata")
 _WALK = {"walk", "walking"}
 META_FIELDS = ("platform", "device", "steps_clock", "sleep_clock", "bpm_clock", "dob", "sex", "height_cm")
+# Internal platform id -> the name stored in metadata.
+PLATFORM_LABEL = {
+    "fitbit": "Fitbit",
+    "healthkit": "HealthKit",
+    "samsung": "SamsungHealth",
+    "googlehealth": "GoogleHealth",
+}
 
 
 def load_device_map(device_map):
@@ -318,7 +326,7 @@ def _iter_arrays(ex, selections, common, idate, rows, force=False):
             data["tz"] = tz
             data["tz_src"] = tz_src
         fields = {
-            "platform": ex.platform,
+            "platform": PLATFORM_LABEL.get(ex.platform, ex.platform),
             "device": name,
             "dob": u.get("dob") or "",
             "sex": u.get("sex") or "",

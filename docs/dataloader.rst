@@ -13,8 +13,8 @@ Fitbit
    :members:
    :inherited-members:
 
-Apple Health
-------------
+Health Kit
+----------
 
 .. autoclass:: mhealthdata.parsers.HealthkitLoader
    :members:

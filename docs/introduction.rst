@@ -2,6 +2,8 @@
 mHealthData - Wearable health data to NumPy
 ===========================================
 
+``mHealthData`` converts Fitbit, Apple Health, Samsung Health, and Google Health exports into week-aligned NumPy arrays, so steps, sleep, and heart rate from different devices can be analysed together.
+
 Motivation
 ----------
 
@@ -63,7 +65,7 @@ Quick start
 Scripts
 -------
 
-A clone of the repository includes ``scripts/*_my_*.py`` for one export, for plotting an npz, and for shifting an npz onto local time. :doc:`scripts` walks through each command. The files are in `scripts/ <https://github.com/timpyrkov/mhealthdata/tree/master/scripts>`_ on GitHub.
+A clone of the repository includes ``scripts/*_my_*.py`` for one export, for plotting an npz, and for shifting an npz onto local time. :doc:`examples` walks through one week: local time, interval edges, a day plot, a week plot, and sleep duration. :doc:`scripts` lists each flag. The files are in `scripts/ <https://github.com/timpyrkov/mhealthdata/tree/master/scripts>`_ on GitHub.
 
 
 Data Analysis and Visualization

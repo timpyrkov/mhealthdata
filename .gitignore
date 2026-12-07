@@ -132,6 +132,5 @@ dmypy.json
 .DS_Store
 
 # Local work
-legacy/
 playground/
 PLAN.md

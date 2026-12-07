@@ -104,7 +104,7 @@ def test_googlehealth(tmp_path):
     assert "sleep" in charge.files and "rhr" in charge.files and "weight" not in charge.files
     assert "steps" not in np.load(out / "Aria.npz").files
     meta = json.loads(str(a["metadata"]))
-    assert meta["platform"] == "googlehealth"
+    assert meta["platform"] == "GoogleHealth"
     assert meta["dob"] == "1980-02-03" and meta["sex"] == "female" and meta["height_cm"] == 175
     assert "Some One" not in str(a["metadata"]) and "a@b.c" not in str(a["metadata"])
     zone = gps_zone(40.4168, -3.7038)
