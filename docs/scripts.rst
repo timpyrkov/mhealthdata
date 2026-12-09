@@ -57,3 +57,26 @@ Local time
 This writes a copy of one npz with steps, sleep, and bpm on local time. Other arrays are copied as they are. With no ``-o``, the copy is the input name with ``_loc`` before the extension, so ``Wearable.npz`` becomes ``Wearable_loc.npz`` in the same folder.
 
 Tracks already marked Local stay where they are. UTC tracks are shifted by the daily ``tz`` in the file. Days still unknown take the nearest observed offset. ``-u`` replaces that offset on every day the file covers. Default: none.
+
+
+Walking and running cadence
+---------------------------
+
+``find_my_cadence.py`` needs SciPy, and Matplotlib for ``-s``.
+
+::
+
+	python scripts/find_my_cadence.py -i Wearable.npz -s
+	python scripts/find_my_cadence.py -i dailynpz -o cadence.csv --impute-run
+
+This finds the typical walking and running cadence (steps/min) from minute step counts: one person printed (and plotted with ``-s``), or a folder of npz files written to a csv. :doc:`cadence` describes the input rules, the algorithm, its validation, and every option.
+
+
+Sleep timing
+------------
+
+::
+
+	python scripts/find_my_sleep_timing.py -i Wearable.npz
+
+This prints the average go-to-sleep time, wake-up time and sleep duration (each with its standard deviation) from the ``sleep`` array of one npz, averaging times of day correctly across midnight. :doc:`sleep_timing` will describe it in detail.

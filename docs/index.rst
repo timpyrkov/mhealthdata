@@ -18,6 +18,13 @@ Documentation
    examples
    scripts
 
+.. toctree::
+   :maxdepth: 2
+   :caption: Analysis
+
+   cadence
+   sleep_timing
+
 
 Indices and tables
 ==================
