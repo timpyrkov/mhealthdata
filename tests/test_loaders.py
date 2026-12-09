@@ -1,26 +1,31 @@
-"""The Python API (mhealthdata.HealthkitLoader & co.) matches the files written by process()."""
+"""The Python API (mhealthdata.AppleHealthLoader & co.) matches the files written by process()."""
+
+import json
 
 import numpy as np
 import pytest
 
 import mhealthdata
-import test_healthkit, test_samsung, test_fitbit, test_googlehealth   # sibling test modules (pytest puts tests/ on sys.path)
+import test_applehealth, test_samsunghealth, test_fitbit, test_googlehealth   # sibling test modules (pytest puts tests/ on sys.path)
 
 
-@pytest.mark.parametrize("cls, maker, name", [
-    (mhealthdata.HealthkitLoader, test_healthkit.make_zip, "export.zip"),
-    (mhealthdata.ShealthLoader, test_samsung.make_export, "export.zip"),
-    (mhealthdata.FitbitLoader, test_fitbit.make_export, "MyFitbitData.zip"),
-    (mhealthdata.GoogleHealthLoader, test_googlehealth.make_export, "takeout.zip"),
+@pytest.mark.parametrize("cls, maker, name, platform, label", [
+    (mhealthdata.AppleHealthLoader, test_applehealth.make_zip, "export.zip", "applehealth", "AppleHealth"),
+    (mhealthdata.SamsungHealthLoader, test_samsunghealth.make_export, "export.zip", "samsunghealth", "SamsungHealth"),
+    (mhealthdata.FitbitLoader, test_fitbit.make_export, "MyFitbitData.zip", "fitbit", "Fitbit"),
+    (mhealthdata.GoogleHealthLoader, test_googlehealth.make_export, "takeout.zip", "googlehealth", "GoogleHealth"),
 ])
-def test_loader_matches_files(tmp_path, cls, maker, name):
+def test_loader_matches_files(tmp_path, cls, maker, name, platform, label):
     z = maker(tmp_path / name)
     wd = cls(z)
     assert type(wd) is cls
     assert type(mhealthdata.parsers._load(z)) is cls
+    assert wd.platform == platform
     assert wd.devices[0] == "All"
     run = wd.save(tmp_path / "out")
+    assert run["platform"] == platform
     assert {f[:-4] for f in run["files"] if f.endswith(".npz")} == set(wd.devices)
+    assert json.loads(str(np.load(tmp_path / "out" / "All.npz")["metadata"]))["platform"] == label
     for localize in (False, True):
         out = tmp_path / ("loc" if localize else "out")
         if localize:
@@ -47,7 +52,8 @@ def test_decode_dicts():
         0: "none", 1: "record", 2: "tag", 3: "gps", 4: "export", 5: "aligned", 6: "file", 7: "guessed",
     }
     assert not hasattr(mhealthdata, "load")
-    assert not hasattr(mhealthdata, "SHealthLoader")
+    for old in ("SHealthLoader", "ShealthLoader", "HealthkitLoader"):
+        assert not hasattr(mhealthdata, old)
 
 
 def test_save_npz_puts_idate_first(tmp_path):

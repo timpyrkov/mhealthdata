@@ -10,7 +10,7 @@ Reading an export
 ::
 
 	python scripts/parse_my_fitbit.py -i MyFitbitData.zip -o out
-	python scripts/parse_my_healthkit.py -i export.zip -o out
+	python scripts/parse_my_applehealth.py -i export.zip -o out
 	python scripts/parse_my_samsunghealth.py -i samsunghealth.zip -o out
 	python scripts/parse_my_googlehealth.py -i takeout.zip -o out
 
@@ -18,7 +18,8 @@ Reading an export
 
 - ``-l`` puts every track on local time. Days still unknown take the nearest observed offset.
 - ``-u`` reads a time-zone file (``motionscope_locations_v1`` JSON) and uses its offset on every day the file covers.
-- ``-q`` hides the progress bar. Health Kit and Google Health draw one.
+- ``-q`` hides the progress bar. Apple Health and Google Health draw one.
+- ``--uint16`` stores steps, bpm, rhr, hrv, and weight as uint16 (0-65535) instead of uint8 (0-255). Sleep stays uint8.
 
 
 Local time

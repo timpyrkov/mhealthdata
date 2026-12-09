@@ -14,6 +14,7 @@ requires-python = ">=3.10"
 dependencies = [
     "lxml",
     "numpy>=1.22",
+    "openpyxl",         # xlsx label tables of datasets
     "pandas>=2.0",      # Samsung CSV reader
     "tqdm",
     "tzdata",           # time-zone database where the OS has none (Windows)
@@ -40,7 +41,7 @@ Homepage = "https://github.com/timpyrkov/mhealthdata"
 Documentation = "https://mhealthdata.readthedocs.io"
 
 [tool.setuptools]
-packages = ["mhealthdata"]
+packages = ["mhealthdata", "mhealthdata.datasets"]
 
 [tool.setuptools.dynamic]
 version = { attr = "mhealthdata.__version__" }

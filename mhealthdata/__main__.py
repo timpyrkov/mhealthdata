@@ -2,7 +2,7 @@
 """
 Command line:
 
-    python -m mhealthdata {healthkit,samsung,fitbit,googlehealth} IN OUT [-l] [-u FILE]
+    python -m mhealthdata {applehealth,samsunghealth,fitbit,googlehealth} IN OUT [-l] [-u FILE] [--uint16]
 
 IN is an export zip, a user folder holding one export, or a folder of user folders
 (then each user is written to OUT/<user>/).
@@ -15,19 +15,20 @@ import argparse
 
 def _platforms():
     """Platform name to its reader, a detector, and the help line."""
-    from mhealthdata import healthkit, samsung, fitbit, googlehealth
+    from mhealthdata import applehealth, samsunghealth, fitbit, googlehealth
 
-    def hk_ok(p):
+    def is_applehealth_export(p):
         """True when the path holds an Apple Health export."""
         try:
-            healthkit.find_export_xml(p)
+            applehealth.find_export_xml(p)
             return True
         except (FileNotFoundError, ValueError, OSError):
             return False
 
     return {
-        "healthkit": (healthkit.process, hk_ok, "Apple Health export (zip)"),
-        "samsung": (samsung.process, samsung.is_samsung_export, "Samsung Health export (zip or folder)"),
+        "applehealth": (applehealth.process, is_applehealth_export, "Apple Health export (zip)"),
+        "samsunghealth": (samsunghealth.process, samsunghealth.is_samsunghealth_export,
+                          "Samsung Health export (zip or folder)"),
         "fitbit": (fitbit.process, fitbit.is_fitbit_export, "Fitbit export MyFitbitData (zip or folder)"),
         "googlehealth": (googlehealth.process, googlehealth.is_googlehealth_export,
                          "Google Health (formerly Google Fit) Takeout zip or folder"),
@@ -70,6 +71,9 @@ def main(argv=None):
         p.add_argument("-u", "--usetzfromfile",
                        help="time-zone file (motionscope_locations_v1 JSON); replaces the offset on each day it covers")
         p.add_argument("-q", "--quiet", action="store_true", help="no progress bar")
+        p.add_argument("--uint16", action="store_true",
+                       help="store steps, bpm, rhr, hrv and weight as uint16 (0-65535) instead of uint8 (0-255); "
+                            "sleep stays uint8")
     a = ap.parse_args(argv)
 
     process, detect, _ = platforms[a.platform]
@@ -77,10 +81,11 @@ def main(argv=None):
     out = os.path.expanduser(a.output)
     users = _user_dirs(inp, detect) if os.path.isdir(inp) else []
     jobs = [(os.path.join(inp, u), os.path.join(out, u), u) for u in users] or [(inp, out, None)]
-    kw = dict(progress=not a.quiet) if a.platform in ("healthkit", "googlehealth") else {}
+    kw = dict(progress=not a.quiet) if a.platform in ("applehealth", "googlehealth") else {}
     for src, dst, user in jobs:
         print(f"{src} -> {dst}", file=sys.stderr)
-        run = process(src, dst, user=user, localize=a.localize, tz_file=a.usetzfromfile, **kw)
+        run = process(src, dst, user=user, localize=a.localize, tz_file=a.usetzfromfile,
+                      dtype="uint16" if a.uint16 else "uint8", **kw)
         print(f"  {run['n_days']} days {run['first_day']}..{run['last_day']}, "
               f"{len(run['files'])} files, {run['seconds_total']} s, peak {run['peak_rss_mb_process']} MB",
               file=sys.stderr)

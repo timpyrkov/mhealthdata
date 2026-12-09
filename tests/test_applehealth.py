@@ -1,4 +1,4 @@
-"""Tests for the streaming HealthKit pipeline on a tiny synthetic export."""
+"""Tests for the streaming Apple Health pipeline on a tiny synthetic export."""
 
 import json
 import zipfile
@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from mhealthdata import grid, tz as tzm
-from mhealthdata.healthkit import parse_export, classify_sources, process
+from mhealthdata.applehealth import parse_export, classify_sources, process
 from mhealthdata.__main__ import main
 
 WATCH = "&lt;&lt;HKDevice: 0x1&gt;, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,1&gt;"
@@ -101,25 +101,25 @@ def ordinal(y, m, d):
 
 
 def test_parse(export_zip):
-    hk = parse_export(export_zip)
-    assert hk.userdata["export_xml"] == "exportación.xml"
-    assert hk.userdata["dob"] == "1980-01-02" and hk.userdata["sex"] == "female"
-    assert hk.userdata["export_offset_min"] == 120
-    assert hk.userdata["height_cm"] == pytest.approx(180)
-    assert hk.userdata["weight_kg"] == pytest.approx(70.0, abs=0.01)
-    n = {k: len(v["t0"]) for k, v in hk.records.items()}
+    ex = parse_export(export_zip)
+    assert ex.userdata["export_xml"] == "exportación.xml"
+    assert ex.userdata["dob"] == "1980-01-02" and ex.userdata["sex"] == "female"
+    assert ex.userdata["export_offset_min"] == 120
+    assert ex.userdata["height_cm"] == pytest.approx(180)
+    assert ex.userdata["weight_kg"] == pytest.approx(70.0, abs=0.01)
+    n = {k: len(v["t0"]) for k, v in ex.records.items()}
     assert n == {"steps": 2, "bpm": 4, "sleep": 4, "rhr": 0, "hrv": 0, "weight": 1, "height": 1}
     # exact UTC instants
-    t0 = hk.records["steps"]["t0"][0]
+    t0 = ex.records["steps"]["t0"][0]
     assert dt.datetime.fromtimestamp(int(t0), dt.timezone.utc) == dt.datetime(2024, 4, 10, 8, 0, tzinfo=dt.timezone.utc)
-    assert sorted(hk.records["sleep"]["value"].tolist()) == [2, 3, 6, 7]
-    assert hk.tz_tags[ordinal(2024, 4, 11)]["Asia/Ho_Chi_Minh"] == 1
-    assert len(hk.workouts) == 2
+    assert sorted(ex.records["sleep"]["value"].tolist()) == [2, 3, 6, 7]
+    assert ex.tz_tags[ordinal(2024, 4, 11)]["Asia/Ho_Chi_Minh"] == 1
+    assert len(ex.workouts) == 2
 
 
 def test_classify(export_zip):
-    hk = parse_export(export_zip)
-    c = {(s["source"], s["model"]): (s["cls"], s["dev"]) for s in classify_sources(hk.sources)}
+    ex = parse_export(export_zip)
+    c = {(s["source"], s["model"]): (s["cls"], s["dev"]) for s in classify_sources(ex.sources)}
     assert c[("User’s iPhone", "iPhone")] == ("mobile", "iPhone")
     assert c[("User’s Apple Watch", "Watch")] == ("wearable", "Apple_Watch")
     assert c[("User’s Apple Watch", "")] == ("wearable", "Apple_Watch")      # sleep without model: same name
@@ -127,7 +127,7 @@ def test_classify(export_zip):
     assert c[("Health Import", "")] == ("mobapp", "Health_Import")
     assert c[("Sleep++", "")] == ("mobapp", "Sleep++")
     assert c[("Withings", "")] == ("wearable", "Withings")
-    override = classify_sources(hk.sources, {"Sleep++": "wearable"})
+    override = classify_sources(ex.sources, {"Sleep++": "wearable"})
     assert [s["cls"] for s in override if s["source"] == "Sleep++"] == ["wearable"]
 
 
@@ -242,12 +242,49 @@ def test_render_steps_keep_totals():
     assert x.sum() == 10 and x.max() == 2
 
 
+def test_to_uint_ranges():
+    x = [300.4, np.nan, -3, 70000]
+    assert grid.to_uint(x).tolist() == [255, 0, 0, 255]
+    assert grid.to_uint(x, "uint16").tolist() == [300, 0, 0, 65535]
+    assert grid.to_uint(x, np.uint16).dtype == np.uint16
+    for bad in ("int16", "float32", "uint32", "nope"):
+        with pytest.raises(ValueError):
+            grid.to_uint(x, bad)
+
+
+def test_uint16_keeps_values_above_255(tmp_path):
+    from mhealthdata import AppleHealthLoader
+    burst = [
+        rec("StepCount", "User’s Apple Watch", "2024-04-10 12:00:00 +0200", "2024-04-10 12:01:00 +0200", 600, WATCH),
+        rec("BodyMass", "Withings", "2024-04-11 08:00:00 +0200", "2024-04-11 08:00:00 +0200", 661.39, None, "lb"),
+    ]
+    z = make_zip(tmp_path / "export.zip", RECORDS + burst)
+    wd = AppleHealthLoader(z)
+    a8, a16 = wd.get_device_data(), wd.get_device_data(dtype="uint16")
+    i = int(np.flatnonzero(a8["idate"] == ordinal(2024, 4, 10))[0])
+    for k in ("steps", "bpm", "weight"):
+        assert a8[k].dtype == np.uint8 and a16[k].dtype == np.uint16, k
+    assert a16["sleep"].dtype == np.uint8 and np.array_equal(a8["sleep"], a16["sleep"])
+    assert np.array_equal(a8["bpm"], a16["bpm"])                   # below 255: same values
+    assert a8["steps"][i, 10 * 60] == 255 and a16["steps"][i, 10 * 60] == 600   # 12:00 +0200 = 10:00 UTC
+    assert a8["weight"][i + 1] == 255 and a16["weight"][i + 1] == 300
+    loc = wd.get_device_data(localize=True, dtype="uint16")
+    assert loc["steps"].dtype == np.uint16 and loc["steps"].max() == 600
+    run = wd.save(tmp_path / "out", dtype="uint16")
+    assert run["dtype"] == "uint16" and np.load(tmp_path / "out" / "All.npz")["steps"].dtype == np.uint16
+    main(["applehealth", str(z), str(tmp_path / "cli"), "-q", "--uint16"])
+    b = np.load(tmp_path / "cli" / "All.npz")
+    assert b["steps"].dtype == np.uint16 and b["steps"].max() == 600 and b["sleep"].dtype == np.uint8
+    with pytest.raises(ValueError):
+        wd.get_device_data(dtype="int16")
+
+
 def test_cli_batch(tmp_path):
     root = tmp_path / "HEALTHKIT"
     for u in ("A", "B"):
         (root / u).mkdir(parents=True)
         make_zip(root / u / "export.zip", xml_name="export.xml")
-    main(["healthkit", str(root), str(tmp_path / "WORK"), "-q", "-l"])
+    main(["applehealth", str(root), str(tmp_path / "WORK"), "-q", "-l"])
     for u in ("A", "B"):
         folder = tmp_path / "WORK" / u
         assert {p.suffix for p in folder.iterdir()} == {".npz"}

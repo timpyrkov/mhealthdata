@@ -13,7 +13,7 @@ def main(argv=None):
     """Parse one Google Health export. ``argv`` defaults to the command-line arguments."""
     a = parser().parse_args(argv)
     wd = GoogleHealthLoader(a.input, progress=not a.quiet)
-    run = wd.save(a.output, localize=a.localize, tz_file=a.usetzfromfile)
+    run = wd.save(a.output, localize=a.localize, tz_file=a.usetzfromfile, dtype="uint16" if a.uint16 else "uint8")
     report(run)
     return run
 
@@ -28,6 +28,8 @@ def parser():
     p.add_argument("-u", "--usetzfromfile",
                    help="time-zone file (motionscope_locations_v1 JSON); replaces the offset on each day it covers (default: none)")
     p.add_argument("-q", "--quiet", action="store_true", help="hide the progress bar (default: off)")
+    p.add_argument("--uint16", action="store_true",
+                   help="store steps, bpm, rhr, hrv and weight as uint16 (0-65535) instead of uint8 (0-255); sleep stays uint8 (default: off)")
     return p
 
 

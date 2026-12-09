@@ -3,7 +3,7 @@
 Export readers: zip access, place lookup, and one loader class per platform.
 
 >>> import mhealthdata
->>> wd = mhealthdata.HealthkitLoader("~/Downloads/export.zip")
+>>> wd = mhealthdata.AppleHealthLoader("~/Downloads/export.zip")
 >>> wd.devices
 ['All', 'Mobile', 'Wearable', 'Mobapp', 'iPhone', 'Apple_Watch']
 >>> data = wd.get_device_data("Wearable", localize=True)
@@ -23,7 +23,7 @@ from lxml import etree
 
 from mhealthdata import export, tz as tzm
 
-__all__ = ["Archive", "HealthkitLoader", "ShealthLoader", "FitbitLoader", "GoogleHealthLoader",
+__all__ = ["Archive", "AppleHealthLoader", "SamsungHealthLoader", "FitbitLoader", "GoogleHealthLoader",
            "get_sleep_dict", "get_tz_src_dict",
            "zone_place", "gps_available", "gps_zone", "gps_places", "gpx_summary"]
 
@@ -258,7 +258,7 @@ class _Loader:
     path : str
         Input export (zip or folder).
     platform : str
-        "healthkit", "samsung", "fitbit" or "googlehealth".
+        "applehealth", "samsunghealth", "fitbit" or "googlehealth".
     clocks : dict
         Track -> "UTC" or "Local", the clock of the raw data (before ``localize``).
     userdata : dict
@@ -341,7 +341,7 @@ class _Loader:
             arrays.close()
         return list(self._devices)
 
-    def get_device_data(self, device="All", localize=False, tz_file=None):
+    def get_device_data(self, device="All", localize=False, tz_file=None, dtype="uint8"):
         """
         Minute-wise and daily arrays of one group or device, as stored in an npz file.
 
@@ -356,6 +356,9 @@ class _Loader:
         tz_file : str, optional
             ``motionscope_locations_v1`` time-zone file. On the days it covers, its
             offset replaces whatever the export observed.
+        dtype : {"uint8", "uint16"}, default "uint8"
+            Type of ``steps``, ``bpm``, ``rhr``, ``hrv`` and ``weight``; values are rounded and
+            clipped to 0-255 or 0-65535. ``sleep`` (stage codes 0-7) is always uint8.
 
         Returns
         -------
@@ -369,7 +372,7 @@ class _Loader:
         """
         if device not in self.devices:
             raise KeyError(f"Wrong device {device!r}. Valid devices: {self.devices}")
-        arrays, _ = export.build_arrays(self._ex, tz_file, names=[device])
+        arrays, _ = export.build_arrays(self._ex, tz_file, names=[device], dtype=dtype)
         _, data = next(arrays)
         # build_arrays has already run tz_fix. -l only shifts UTC tracks by that tz.
         if localize:
@@ -386,7 +389,7 @@ class _Loader:
         device : str, default "All"
             One of :attr:`devices`.
         **kw
-            Passed on to :meth:`get_device_data` (``localize``, ``tz_file``).
+            Passed on to :meth:`get_device_data` (``localize``, ``tz_file``, ``dtype``).
 
         Returns
         -------
@@ -394,7 +397,7 @@ class _Loader:
         """
         export.save_npz(os.path.expanduser(str(output_file)), self.get_device_data(device, **kw))
 
-    def save(self, out_dir, user=None, localize=False, tz_file=None):
+    def save(self, out_dir, user=None, localize=False, tz_file=None, dtype="uint8"):
         """
         Write one ``.npz`` per group and device into ``out_dir``, as ``python -m mhealthdata`` does.
 
@@ -409,6 +412,8 @@ class _Loader:
             Put every track on local time.
         tz_file : str, optional
             ``motionscope_locations_v1`` file.
+        dtype : {"uint8", "uint16"}, default "uint8"
+            Type of ``steps``, ``bpm``, ``rhr``, ``hrv`` and ``weight``; see :meth:`get_device_data`.
 
         Returns
         -------
@@ -416,14 +421,14 @@ class _Loader:
             A summary of the run (not written to disk).
         """
         return export.write(self._ex, self.path, out_dir, user=user, localize=localize, tz_file=tz_file,
-                            t_parse=self._t_parse)
+                            t_parse=self._t_parse, dtype=dtype)
 
     def __repr__(self):
         """The class name and the export path."""
         return f"{type(self).__name__}({self.path!r})"
 
 
-class HealthkitLoader(_Loader):
+class AppleHealthLoader(_Loader):
     """
     Apple Health export, read straight from ``export.zip`` (or a folder holding the zip
     or ``export.xml``). Raw clocks: all tracks UTC.
@@ -438,21 +443,21 @@ class HealthkitLoader(_Loader):
         Show a progress bar while parsing.
     """
 
-    platform = "healthkit"
+    platform = "applehealth"
 
     def _read(self, path, progress=False, device_map=None):
         """Parse the Apple Health export, its routes, and its device classes."""
-        from mhealthdata import healthkit
-        hk = healthkit.parse_export(path, progress=progress)
-        n_routes = healthkit.read_routes(path, hk)
-        hk.device_map = export.load_device_map(device_map)
-        healthkit.classify_sources(hk.sources, hk.device_map)
-        healthkit.prepare(hk)
-        hk.run_info.update(workouts=len(hk.workouts), workout_routes=n_routes, gps_lookup=gps_available())
-        return hk
+        from mhealthdata import applehealth
+        ex = applehealth.parse_export(path, progress=progress)
+        n_routes = applehealth.read_routes(path, ex)
+        ex.device_map = export.load_device_map(device_map)
+        applehealth.classify_sources(ex.sources, ex.device_map)
+        applehealth.prepare(ex)
+        ex.run_info.update(workouts=len(ex.workouts), workout_routes=n_routes, gps_lookup=gps_available())
+        return ex
 
 
-class ShealthLoader(_Loader):
+class SamsungHealthLoader(_Loader):
     """
     Samsung Health export (zip or the unzipped ``samsunghealth_<user>_<time>`` folder).
     Raw clocks: steps local, sleep and bpm UTC. Missing daily offsets are filled
@@ -466,13 +471,13 @@ class ShealthLoader(_Loader):
         Accepted for the shared constructor. This reader does not draw a bar.
     """
 
-    platform = "samsung"
+    platform = "samsunghealth"
 
     def _read(self, path, progress=False):
         """Parse the Samsung Health export."""
-        from mhealthdata import samsung
-        ex = samsung.parse_export(path)
-        samsung.prepare(ex)
+        from mhealthdata import samsunghealth
+        ex = samsunghealth.parse_export(path)
+        samsunghealth.prepare(ex)
         return ex
 
 
@@ -560,16 +565,16 @@ def get_tz_src_dict():
 
 def _load(path, **kw):
     """Open an export of any supported platform, detected from its contents."""
-    from mhealthdata import healthkit, samsung, fitbit, googlehealth
+    from mhealthdata import applehealth, samsunghealth, fitbit, googlehealth
     p = os.path.expanduser(str(path))
-    if samsung.is_samsung_export(p):
-        return ShealthLoader(p, **kw)
+    if samsunghealth.is_samsunghealth_export(p):
+        return SamsungHealthLoader(p, **kw)
     if fitbit.is_fitbit_export(p):
         return FitbitLoader(p, **kw)
     if googlehealth.is_googlehealth_export(p):
         return GoogleHealthLoader(p, **kw)
     try:
-        healthkit.find_export_xml(p)
+        applehealth.find_export_xml(p)
     except (FileNotFoundError, ValueError, OSError):
         raise ValueError(f"{path}: no Apple Health, Samsung Health, Fitbit or Google Health export found") from None
-    return HealthkitLoader(p, **kw)
+    return AppleHealthLoader(p, **kw)

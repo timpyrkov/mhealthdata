@@ -1,18 +1,18 @@
 # -*- coding: utf-8 -*-
 """
-Streaming Apple HealthKit parser.
+Streaming Apple Health parser.
 
 Reads ``export.xml`` (any name, e.g. ``Export.xml`` or ``exportación.xml``)
 directly from the export zip with ``lxml.etree.iterparse``: memory stays small
 whatever the size of the export. Only the record types needed downstream are
 kept, as compact numpy columns.
 
-All HealthKit timestamps are exact instants (``2024-04-11 05:26:00 +0200``),
+All Apple Health timestamps are exact instants (``2024-04-11 05:26:00 +0200``),
 so they are decoded to UTC seconds once; no time-zone guessing is involved.
 
->>> from mhealthdata.healthkit import parse_export
->>> hk = parse_export("~/Downloads/export.zip")
->>> hk.records["steps"]["t0"], hk.sources, hk.userdata
+>>> from mhealthdata.applehealth import parse_export
+>>> ex = parse_export("~/Downloads/export.zip")
+>>> ex.records["steps"]["t0"], ex.sources, ex.userdata
 """
 
 import os
@@ -24,6 +24,8 @@ from collections import Counter, defaultdict
 
 import numpy as np
 from lxml import etree
+
+from mhealthdata.export import Export
 
 
 # HealthKit type -> track name
@@ -51,44 +53,6 @@ SLEEP_CODES = {
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S %z"
 
 
-class HealthkitExport:
-    """
-    Result of :func:`parse_export`.
-
-    Attributes
-    ----------
-    records : dict
-        track -> dict of numpy columns ``t0``, ``t1`` (int64 UTC seconds),
-        ``value`` (float32; sleep: stage code), ``src`` (int32 index into ``sources``).
-    sources : list of dict
-        One entry per distinct (sourceName, device name, manufacturer, model):
-        keys ``source``, ``device``, ``manufacturer``, ``model``, ``n`` (record counts per track).
-    tz_tags : dict
-        UTC day ordinal -> Counter of HKTimeZone names seen on records starting that day.
-    workouts : list of dict
-        Raw workout attributes plus HKTimeZone and route file name, if any.
-    userdata : dict
-        Date of birth, sex, export date, export offset and so on.
-    warnings : list of str
-    """
-
-    def __init__(self):
-        """Start an empty export."""
-        self.records = {}
-        self.sources = []
-        self.tz_tags = defaultdict(Counter)
-        self.workouts = []
-        self.userdata = {}
-        self.warnings = []
-        # platform-neutral fields, see mhealthdata.export
-        self.platform = "healthkit"
-        self.clocks = {}
-        self.tz_evidence = []
-        self.run_info = {}
-        self.workout_rows = None
-        self.day_places = None
-
-
 def find_export_xml(path):
     """
     Locate ``export.xml`` inside a zip, a folder holding a zip, or an extracted folder.
@@ -114,7 +78,7 @@ def find_export_xml(path):
         if os.path.isdir(sub) and list(_xml_candidates(os.listdir(sub))):
             return None, os.path.join(sub, list(_xml_candidates(os.listdir(sub)))[0])
         if len(zips) == 0:
-            raise FileNotFoundError(f"No HealthKit export (zip or xml) in {path}")
+            raise FileNotFoundError(f"No Apple Health export (zip or xml) in {path}")
         if len(zips) > 1:
             raise ValueError(f"Several zips in {path}: {zips}. Pass the zip path explicitly.")
         path = os.path.join(path, zips[0])
@@ -224,7 +188,7 @@ def _iso(s):
 
 
 def _unit_factor(track, unit):
-    """Scale a HealthKit unit onto the unit stored for this track."""
+    """Scale an Apple Health unit onto the unit stored for this track."""
     if track == "weight":
         return {"kg": 1.0, "g": 0.001, "lb": 0.45359237, "st": 6.35029318}.get(unit)
     if track == "height":
@@ -234,7 +198,7 @@ def _unit_factor(track, unit):
 
 def parse_export(path, progress=False):
     """
-    Stream a HealthKit export and keep only what mhealthdata needs.
+    Stream an Apple Health export and keep only what mhealthdata needs.
 
     Parameters
     ----------
@@ -246,12 +210,12 @@ def parse_export(path, progress=False):
 
     Returns
     -------
-    HealthkitExport
+    mhealthdata.export.Export
     """
     zf, member = find_export_xml(path)
-    hk = HealthkitExport()
-    hk.userdata["export_file"] = os.path.abspath(os.path.expanduser(str(path)))
-    hk.userdata["export_xml"] = _member_name(member.rsplit("/", 1)[-1])
+    ex = Export("applehealth")
+    ex.userdata["export_file"] = os.path.abspath(os.path.expanduser(str(path)))
+    ex.userdata["export_xml"] = _member_name(member.rsplit("/", 1)[-1])
     cols = defaultdict(_Columns)
     src_index = {}
     src_counts = defaultdict(Counter)
@@ -295,15 +259,15 @@ def parse_export(path, progress=False):
             if tag == "Record":
                 track = RECORD_TYPES.get(el.get("type"))
                 if track is not None:
-                    _add_record(el, track, hk, cols, src_index, src_counts, unknown_sleep, bad_units, offsets)
+                    _add_record(el, track, ex, cols, src_index, src_counts, unknown_sleep, bad_units, offsets)
             elif tag == "Workout":
-                _add_workout(el, hk)
+                _add_workout(el, ex)
             elif tag == "Me":
-                hk.userdata["dob"] = el.get("HKCharacteristicTypeIdentifierDateOfBirth") or None
+                ex.userdata["dob"] = el.get("HKCharacteristicTypeIdentifierDateOfBirth") or None
                 sex = el.get("HKCharacteristicTypeIdentifierBiologicalSex") or ""
-                hk.userdata["sex"] = sex.replace("HKBiologicalSex", "").lower() or None
+                ex.userdata["sex"] = sex.replace("HKBiologicalSex", "").lower() or None
             elif tag == "ExportDate":
-                hk.userdata["export_date"] = el.get("value")
+                ex.userdata["export_date"] = el.get("value")
             el.clear()
             while el.getprevious() is not None:
                 del el.getparent()[0]
@@ -315,21 +279,21 @@ def parse_export(path, progress=False):
             zf.close()
 
     for track in RECORD_TYPES.values():
-        hk.records[track] = cols[track].result()
+        ex.records[track] = cols[track].result()
     for key, i in src_index.items():
         s = dict(zip(("source", "device", "manufacturer", "model"), key))
         s["n"] = dict(src_counts[i])
-        hk.sources.append(s)
+        ex.sources.append(s)
 
-    _finish_userdata(hk, offsets)
+    _finish_userdata(ex, offsets)
     if unknown_sleep:
-        hk.warnings.append(f"unknown sleep values ignored: {dict(unknown_sleep)}")
+        ex.warnings.append(f"unknown sleep values ignored: {dict(unknown_sleep)}")
     if bad_units:
-        hk.warnings.append(f"records with unknown units ignored: {dict(bad_units)}")
-    return hk
+        ex.warnings.append(f"records with unknown units ignored: {dict(bad_units)}")
+    return ex
 
 
-def _add_record(el, track, hk, cols, src_index, src_counts, unknown_sleep, bad_units, offsets):
+def _add_record(el, track, ex, cols, src_index, src_counts, unknown_sleep, bad_units, offsets):
     """One Record element into the column buffer."""
     s, e = el.get("startDate"), el.get("endDate") or el.get("startDate")
     if not s:
@@ -366,11 +330,11 @@ def _add_record(el, track, hk, cols, src_index, src_counts, unknown_sleep, bad_u
     for c in el:
         if c.tag == "MetadataEntry" and c.get("key") == "HKTimeZone":
             day = (np.datetime64(a, "s") - np.timedelta64(off, "s")).astype("datetime64[D]").astype(object).toordinal()
-            hk.tz_tags[day][c.get("value")] += 1
+            ex.tz_tags[day][c.get("value")] += 1
             break
 
 
-def _add_workout(el, hk):
+def _add_workout(el, ex):
     """One Workout element onto the export."""
     w = dict(el.attrib)
     for c in el:
@@ -397,19 +361,19 @@ def _add_workout(el, hk):
         w["t0"] = int(t0.astype(np.int64))
         if w.get("HKTimeZone"):
             day = t0.astype("datetime64[D]").astype(object).toordinal()
-            hk.tz_tags[day][w["HKTimeZone"]] += 1
-    hk.workouts.append(w)
+            ex.tz_tags[day][w["HKTimeZone"]] += 1
+    ex.workouts.append(w)
 
 
-def _finish_userdata(hk, offsets):
+def _finish_userdata(ex, offsets):
     """Profile fields and the export's own offset."""
-    u = hk.userdata
+    u = ex.userdata
     if offsets:
         off = offsets.most_common(1)[0][0]
         u["export_offset"] = off
         u["export_offset_min"] = _offset_seconds(off) // 60
         if len(offsets) > 1:
-            hk.warnings.append(f"several UTC offsets in timestamps: {dict(offsets)}")
+            ex.warnings.append(f"several UTC offsets in timestamps: {dict(offsets)}")
     if u.get("export_date"):
         try:
             t = dt.datetime.strptime(u["export_date"], TIME_FORMAT)
@@ -418,7 +382,7 @@ def _finish_userdata(hk, offsets):
         except ValueError:
             pass
     for track, name in (("height", "height_cm"), ("weight", "weight_kg")):
-        r = hk.records[track]
+        r = ex.records[track]
         if len(r["t0"]):
             i = int(np.argmax(r["t0"]))
             u[name] = round(float(r["value"][i]), 1)
@@ -456,7 +420,7 @@ KNOWN_WEARABLES = {
 
 
 def _app_name(source):
-    """App name from a HealthKit source string."""
+    """App name from an Apple Health source string."""
     s = source.strip().lower()
     if s in KNOWN_APPS:
         return KNOWN_APPS[s]
@@ -575,9 +539,10 @@ def _model_class(s):
 # Export -> npz files
 # ----------------------------------------------------------------------------
 
-def process(path, out_dir, user=None, localize=False, tz_file=None, device_map=None, progress=False):
+def process(path, out_dir, user=None, localize=False, tz_file=None, device_map=None, progress=False,
+            dtype="uint8"):
     """
-    HealthKit export -> ``out_dir/<files>``.
+    Apple Health export -> ``out_dir/<files>``.
 
     Writes one ``.npz`` per group and device. Nothing else is written.
 
@@ -596,23 +561,25 @@ def process(path, out_dir, user=None, localize=False, tz_file=None, device_map=N
         replaces whatever the export observed.
     device_map : dict or str, optional
         Source name -> class (or [class, device]); dict or path to a JSON file.
+    dtype : {"uint8", "uint16"}, default "uint8"
+        Type of steps, bpm, rhr, hrv and weight; values are clipped to its range. sleep is always uint8.
 
     Returns
     -------
     dict
         A summary of the run (not written to disk).
     """
-    from mhealthdata.parsers import HealthkitLoader
-    wd = HealthkitLoader(path, progress=progress, device_map=device_map)
-    return wd.save(out_dir, user=user, localize=localize, tz_file=tz_file)
+    from mhealthdata.parsers import AppleHealthLoader
+    wd = AppleHealthLoader(path, progress=progress, device_map=device_map)
+    return wd.save(out_dir, user=user, localize=localize, tz_file=tz_file, dtype=dtype)
 
 
-def prepare(hk):
+def prepare(ex):
     """Fill the platform-neutral fields used by :mod:`mhealthdata.export`.
 
     Parameters
     ----------
-    hk
+    ex
         Parsed Apple Health export. The fields :mod:`mhealthdata.export` reads are set on it.
 
     Returns
@@ -620,31 +587,31 @@ def prepare(hk):
     None
     """
     from mhealthdata import grid, tz as tzm
-    hk.platform = "healthkit"
-    hk.clocks = {"steps": "UTC", "sleep": "UTC", "bpm": "UTC"}
+    ex.platform = "applehealth"
+    ex.clocks = {"steps": "UTC", "sleep": "UTC", "bpm": "UTC"}
     gps_days = {}
-    for w in hk.workouts:
+    for w in ex.workouts:
         r = w.get("_route")
         if r and r.get("tz") and "t0" in w:
             day = int(grid.seconds_to_ordinal(w["t0"]))
             gps_days.setdefault(day, tzm.zone_offset(r["tz"], day))
-    u = hk.userdata
+    u = ex.userdata
     export_day = {}
     if u.get("export_day_utc") and u.get("export_offset_min") is not None:
         export_day = {dt.date.fromisoformat(u["export_day_utc"]).toordinal(): u["export_offset_min"]}
-    hk.tz_evidence = [("tag", tzm.offsets_from_zone_counts(hk.tz_tags)), ("gps", gps_days), ("export", export_day)]
-    unknown = sorted({z for c in hk.tz_tags.values() for z in c if tzm.zone(z) is None})
+    ex.tz_evidence = [("tag", tzm.offsets_from_zone_counts(ex.tz_tags)), ("gps", gps_days), ("export", export_day)]
+    unknown = sorted({z for c in ex.tz_tags.values() for z in c if tzm.zone(z) is None})
     if unknown:
-        hk.warnings.append(f"unknown HKTimeZone names ignored: {unknown}")
-    hk.workout_rows = lambda idate, tz, tz_src: workout_rows(hk, idate, tz, tz_src)
-    hk.day_places = lambda idate, tz, tz_src, tz_file: day_places(hk, idate, tz, tz_src, tz_file)
+        ex.warnings.append(f"unknown HKTimeZone names ignored: {unknown}")
+    ex.workout_rows = lambda idate, tz, tz_src: workout_rows(ex, idate, tz, tz_src)
+    ex.day_places = lambda idate, tz, tz_src, tz_file: day_places(ex, idate, tz, tz_src, tz_file)
 
 
 # ----------------------------------------------------------------------------
 # Workouts, routes and per-day places
 # ----------------------------------------------------------------------------
 
-def read_routes(path, hk):
+def read_routes(path, ex):
     """
     Summarise the GPX route of every workout that has one (in place: ``w["_route"]``).
 
@@ -655,7 +622,7 @@ def read_routes(path, hk):
     ----------
     path : str
         The same zip or folder passed to :func:`parse_export`.
-    hk
+    ex
         Parsed export. Each workout with a route gains a ``_route`` summary.
 
     Returns
@@ -664,7 +631,7 @@ def read_routes(path, hk):
         How many routes were read.
     """
     from mhealthdata import parsers
-    todo = [w for w in hk.workouts if w.get("route_file")]
+    todo = [w for w in ex.workouts if w.get("route_file")]
     if not todo:
         return 0
     zf, member = find_export_xml(path)
@@ -698,14 +665,14 @@ def read_routes(path, hk):
     return len(done)
 
 
-def day_places(hk, idate, tz, tz_src, tz_file=None):
+def day_places(ex, idate, tz, tz_src, tz_file=None):
     """
     Per-day place: {row: (tz_name, country, city, source)} from the observed evidence.
     Priority: user file > GPS > HKTimeZone tag.
 
     Parameters
     ----------
-    hk
+    ex
         Parsed export, including route summaries.
     idate : ndarray
         Day ordinals.
@@ -722,13 +689,13 @@ def day_places(hk, idate, tz, tz_src, tz_file=None):
     from mhealthdata import parsers, tz as tzm
     i0, n = int(idate[0]), len(idate)
     out = {}
-    for day, cnt in hk.tz_tags.items():
+    for day, cnt in ex.tz_tags.items():
         if 0 <= day - i0 < n:
             name = next((z for z, _ in cnt.most_common() if tzm.zone(z) is not None), None)
             if name:
                 cc, city = parsers.zone_place(name)
                 out[day - i0] = (name, cc, city, "tag")
-    for w in hk.workouts:
+    for w in ex.workouts:
         r = w.get("_route")
         if r and r.get("tz") and "t0" in w:      # no zone without the [geo] extra
             i = int(_ordinal(w["t0"])) - i0
@@ -780,12 +747,12 @@ def _temperature_c(s):
     return round((v - 32) * 5 / 9, 1) if "degF" in str(s) else round(v, 1)
 
 
-def workout_rows(hk, idate, tz, tz_src):
+def workout_rows(ex, idate, tz, tz_src):
     """One dict per workout. Coordinates are not copied onto the dict.
 
     Parameters
     ----------
-    hk
+    ex
         Parsed export.
     idate, tz, tz_src : ndarray
         Day grid and the daily offset.
@@ -801,10 +768,10 @@ def workout_rows(hk, idate, tz, tz_src):
     srcs = [{"source": w.get("sourceName", ""), **{k: v for k, v in
              zip(("device", "manufacturer", "model"),
                  (_device_fields(w.get("device")).get(k, "") for k in ("name", "manufacturer", "model")))}}
-            for w in hk.workouts]
-    classify_sources([dict(s) for s in hk.sources] + srcs, getattr(hk, "device_map", None))
+            for w in ex.workouts]
+    classify_sources([dict(s) for s in ex.sources] + srcs, getattr(ex, "device_map", None))
     rows = []
-    for w, s in zip(hk.workouts, srcs):
+    for w, s in zip(ex.workouts, srcs):
         if "t0" not in w:
             continue
         t0 = w["t0"]

@@ -28,7 +28,8 @@ from collections import Counter, defaultdict
 import numpy as np
 
 from mhealthdata.parsers import Archive
-from mhealthdata.healthkit import HealthkitExport, _safe_name
+from mhealthdata.export import Export, SourceIndex
+from mhealthdata.applehealth import _safe_name
 
 EPOCH_ORD = 719163
 SLEEP_STAGE = {
@@ -112,28 +113,19 @@ def _num(text):
     return None if v != v else v
 
 
-class _Sources:
+class _Sources(SourceIndex):
     """Data-source index for one Google Health Takeout."""
-
-    def __init__(self):
-        """Start with no data sources."""
-        self.index = {}
-        self.list = []
 
     def get(self, name, cls=None):
         """Source index for this name, creating the entry on first use."""
-        name = (name or "").strip() or "unknown"
-        i = self.index.get(name)
-        if i is not None:
-            return i
-        if cls is None:
-            cls = _classify(name)
-        self.index[name] = len(self.list)
-        self.list.append({
+        return super().get((name or "").strip() or "unknown", cls)
+
+    def _new(self, name, cls):
+        """Source entry named after the data source; class from the name unless given."""
+        return {
             "source": name, "device": name, "manufacturer": "", "model": "",
-            "cls": cls, "dev": _safe_name(name), "rule": "data source", "n": Counter(),
-        })
-        return self.index[name]
+            "cls": _classify(name) if cls is None else cls, "dev": _safe_name(name), "rule": "data source",
+        }
 
     def wearable_ids(self):
         """Indexes of sources whose class is wearable."""
@@ -195,13 +187,11 @@ def parse_export(path, progress=False):
 
     Returns
     -------
-    HealthkitExport
+    mhealthdata.export.Export
         Records, sources, clocks, and time-zone evidence.
     """
     a = Archive(path)
-    ex = HealthkitExport()
-    ex.platform = "googlehealth"
-    ex.clocks = {"steps": "UTC", "sleep": "UTC", "bpm": "UTC"}
+    ex = Export("googlehealth", {"steps": "UTC", "sleep": "UTC", "bpm": "UTC"})
     try:
         _parse(a, ex, progress)
     finally:
@@ -809,7 +799,7 @@ def prepare(ex):
     ex.day_places = day_places
 
 
-def process(path, out_dir, user=None, localize=False, tz_file=None, progress=False, **kw):
+def process(path, out_dir, user=None, localize=False, tz_file=None, progress=False, dtype="uint8", **kw):
     """Google Health Takeout -> ``out_dir`` (same files as the other platforms).
 
     Parameters
@@ -826,6 +816,8 @@ def process(path, out_dir, user=None, localize=False, tz_file=None, progress=Fal
         ``motionscope_locations_v1`` file.
     progress : bool, default False
         Show a progress bar while reading.
+    dtype : {"uint8", "uint16"}, default "uint8"
+        Type of steps, bpm, rhr, hrv and weight; values are clipped to its range. sleep is always uint8.
 
     Returns
     -------
@@ -834,4 +826,4 @@ def process(path, out_dir, user=None, localize=False, tz_file=None, progress=Fal
     """
     from mhealthdata.parsers import GoogleHealthLoader
     return GoogleHealthLoader(path, progress=progress).save(
-        out_dir, user=user, localize=localize, tz_file=tz_file)
+        out_dir, user=user, localize=localize, tz_file=tz_file, dtype=dtype)

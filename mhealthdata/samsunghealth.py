@@ -26,7 +26,8 @@ import numpy as np
 import pandas as pd
 
 from mhealthdata.parsers import Archive as _Archive
-from mhealthdata.healthkit import HealthkitExport, _safe_name
+from mhealthdata.export import Export, SourceIndex
+from mhealthdata.applehealth import _safe_name
 
 DEVICE_GROUPS = {360001: "mobile", 360003: "wearable"}
 SLEEP_STAGES = {40001: 1, 40002: 5, 40003: 7, 40004: 3}   # awake, light, deep, rem
@@ -106,7 +107,7 @@ class Archive(_Archive):
             return None
 
 
-def is_samsung_export(path):
+def is_samsunghealth_export(path):
     """True when the path holds a Samsung Health export.
 
     Parameters
@@ -160,13 +161,12 @@ def _offset_minutes(s):
     return (sign * (pd.to_numeric(s[1]) * 60 + pd.to_numeric(s[2]))).to_numpy(np.float64)
 
 
-class _Sources:
+class _Sources(SourceIndex):
     """deviceuuid -> source index; classes from device_profile."""
 
     def __init__(self, profile):
         """Index devices from the device-profile table."""
-        self.index = {}
-        self.list = []
+        super().__init__()
         self.profile = {}
         if profile is not None:
             for _, r in profile.iterrows():
@@ -174,10 +174,10 @@ class _Sources:
 
     def get(self, uuid, pkg=None):
         """Source index for this device uuid, creating the entry on first use."""
-        uuid = str(uuid)
-        i = self.index.get(uuid)
-        if i is not None:
-            return i
+        return super().get(str(uuid), pkg)
+
+    def _new(self, uuid, pkg):
+        """Source entry from device_profile, or a mobapp named after the package."""
         r = self.profile.get(uuid)
         if r is not None:
             group = int(r["device_group"]) if pd.notna(r.get("device_group")) else -1
@@ -193,10 +193,7 @@ class _Sources:
             app = str(pkg).rsplit(".", 1)[-1] if pkg and not pd.isna(pkg) else "unknown"
             s = {"source": app, "device": "", "manufacturer": "", "model": "", "uuid": uuid,
                  "cls": "mobapp", "dev": _safe_name(app), "rule": "not in device_profile"}
-        s["n"] = Counter()
-        i = self.index[uuid] = len(self.list)
-        self.list.append(s)
-        return i
+        return s
 
     def ids(self, uuids, pkgs=None, track=None):
         """Source index of each uuid, and add ``track`` to those sources' counts."""
@@ -233,12 +230,11 @@ def parse_export(path):
 
     Returns
     -------
-    HealthkitExport-like object (``records``, ``sources``, ``clocks``, ``tz_evidence``, …)
+    mhealthdata.export.Export
+        Records, sources, clocks, and time-zone evidence.
     """
     a = Archive(path)
-    ex = HealthkitExport()
-    ex.platform = "samsung"
-    ex.clocks = {"steps": "Local", "sleep": "UTC", "bpm": "UTC"}
+    ex = Export("samsunghealth", {"steps": "Local", "sleep": "UTC", "bpm": "UTC"})
     try:
         _parse(a, ex)
     finally:
@@ -530,8 +526,8 @@ def prepare(ex):
     ex.day_places = day_places
 
 
-def process(path, out_dir, user=None, localize=False, tz_file=None, **kw):
-    """Samsung Health export -> ``out_dir`` (same files as HealthKit).
+def process(path, out_dir, user=None, localize=False, tz_file=None, dtype="uint8", **kw):
+    """Samsung Health export -> ``out_dir`` (same files as Apple Health).
 
     Parameters
     ----------
@@ -545,11 +541,13 @@ def process(path, out_dir, user=None, localize=False, tz_file=None, **kw):
         Put every track on local time.
     tz_file : str, optional
         ``motionscope_locations_v1`` file.
+    dtype : {"uint8", "uint16"}, default "uint8"
+        Type of steps, bpm, rhr, hrv and weight; values are clipped to its range. sleep is always uint8.
 
     Returns
     -------
     dict
         The run summary from :func:`mhealthdata.export.write`.
     """
-    from mhealthdata.parsers import ShealthLoader
-    return ShealthLoader(path).save(out_dir, user=user, localize=localize, tz_file=tz_file)
+    from mhealthdata.parsers import SamsungHealthLoader
+    return SamsungHealthLoader(path).save(out_dir, user=user, localize=localize, tz_file=tz_file, dtype=dtype)

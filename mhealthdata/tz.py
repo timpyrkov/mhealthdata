@@ -25,9 +25,9 @@ TZ_NONE = -1  # unknown day; stored like a missing workout. No real offset is -1
 TZ_SRC = {
     "none": 0,      # unknown (tz is TZ_NONE)
     "record": 1,    # offset stamped on the records (Samsung time_offset)
-    "tag": 2,       # phone time-zone setting in metadata (HealthKit HKTimeZone)
+    "tag": 2,       # phone time-zone setting in metadata (Apple Health HKTimeZone)
     "gps": 3,       # coordinates -> zone
-    "export": 4,    # export's own offset, export day only (HealthKit)
+    "export": 4,    # export's own offset, export day only (Apple Health)
     "aligned": 5,   # local and UTC tracks aligned (Fitbit nights, or tz_fix)
     "file": 6,      # user time-zone file
     "guessed": 7,   # filled by localize(), no observation that day
@@ -309,7 +309,7 @@ def shift_track(x, offsets, track):
     Returns
     -------
     ndarray
-        Local track, same shape and dtype as ``x``.
+        Local track, same shape and dtype as ``x``; an integer track is clipped to the range of its type.
     """
     N = x.shape[0]
     size = N * MIN_PER_DAY
@@ -331,7 +331,8 @@ def shift_track(x, offsets, track):
         s = np.bincount(tgt, weights=v, minlength=size)
         c = np.bincount(tgt, minlength=size)
         out = np.divide(s, c, out=np.zeros(size), where=c > 0)
-    out = np.clip(np.rint(out), 0, 255).reshape(N, MIN_PER_DAY)
+    hi = np.iinfo(x.dtype).max if np.issubdtype(x.dtype, np.integer) else 255
+    out = np.clip(np.rint(out), 0, hi).reshape(N, MIN_PER_DAY)
     return out.astype(x.dtype)
 
 

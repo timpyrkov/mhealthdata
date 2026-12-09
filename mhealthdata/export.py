@@ -2,10 +2,10 @@
 """
 Platform-neutral writer: parsed export -> npz files.
 
-A parsed export (HealthKit, Samsung, Fitbit, Google Health) provides:
+A parsed export (Apple Health, Samsung Health, Fitbit, Google Health) provides:
 
-- ``platform``: "healthkit", "samsung", "fitbit", "googlehealth"
-  (written in metadata as HealthKit, SamsungHealth, Fitbit, GoogleHealth)
+- ``platform``: "applehealth", "samsunghealth", "fitbit", "googlehealth"
+  (written in metadata as AppleHealth, SamsungHealth, Fitbit, GoogleHealth)
 - ``records``: track -> dict of numpy columns ``t0``, ``t1`` (int64 seconds), ``value``, ``src``
   for tracks steps, sleep, bpm, rhr, hrv, weight (and height)
 - ``clocks``: track -> "UTC" or "Local" (the clock of ``t0``/``t1`` for minute tracks)
@@ -19,6 +19,7 @@ import os
 import json
 import time
 import datetime as dt
+from collections import Counter, defaultdict
 
 import numpy as np
 
@@ -36,10 +37,84 @@ META_FIELDS = ("platform", "device", "steps_clock", "sleep_clock", "bpm_clock", 
 # Internal platform id -> the name stored in metadata.
 PLATFORM_LABEL = {
     "fitbit": "Fitbit",
-    "healthkit": "HealthKit",
-    "samsung": "SamsungHealth",
+    "applehealth": "AppleHealth",
+    "samsunghealth": "SamsungHealth",
     "googlehealth": "GoogleHealth",
 }
+
+
+class Export:
+    """
+    Parsed export of any platform, as returned by each reader's ``parse_export``.
+
+    Parameters
+    ----------
+    platform : str, optional
+        "applehealth", "samsunghealth", "fitbit" or "googlehealth".
+    clocks : dict, optional
+        Track -> "UTC" or "Local".
+
+    Attributes
+    ----------
+    records : dict
+        track -> dict of numpy columns ``t0``, ``t1`` (int64 seconds),
+        ``value`` (float32; sleep: stage code), ``src`` (int32 index into ``sources``).
+    sources : list of dict
+        One entry per data source: keys ``source``, ``device``, ``manufacturer``, ``model``,
+        ``n`` (record counts per track), and ``cls`` / ``dev`` once classified.
+    tz_tags : dict
+        UTC day ordinal -> Counter of HKTimeZone names seen on records starting that day (Apple Health).
+    workouts : list of dict
+        Raw workout attributes plus HKTimeZone and route file name, if any.
+    userdata : dict
+        Date of birth, sex, export date, export offset and so on.
+    warnings : list of str
+    """
+
+    def __init__(self, platform=None, clocks=None):
+        """Start an empty export."""
+        self.records = {}
+        self.sources = []
+        self.tz_tags = defaultdict(Counter)
+        self.workouts = []
+        self.userdata = {}
+        self.warnings = []
+        # platform-neutral fields, see the module docstring
+        self.platform = platform
+        self.clocks = dict(clocks or {})
+        self.tz_evidence = []
+        self.run_info = {}
+        self.workout_rows = None
+        self.day_places = None
+
+
+class SourceIndex:
+    """
+    Key -> source index, creating one :attr:`Export.sources` entry per new key.
+
+    Subclasses implement :meth:`_new`, which builds the entry for a key; its
+    ``n`` record counter is added here.
+    """
+
+    def __init__(self):
+        """Start with no sources."""
+        self.index = {}
+        self.list = []
+
+    def get(self, key, *args, **kw):
+        """Source index for this key, creating the entry on first use."""
+        i = self.index.get(key)
+        if i is not None:
+            return i
+        s = self._new(key, *args, **kw)
+        s["n"] = Counter()
+        i = self.index[key] = len(self.list)
+        self.list.append(s)
+        return i
+
+    def _new(self, key, *args, **kw):
+        """Source entry for a new key. Each platform implements this."""
+        raise NotImplementedError
 
 
 def load_device_map(device_map):
@@ -60,12 +135,12 @@ def load_device_map(device_map):
     return device_map or {}
 
 
-def build_arrays(ex, tz_file=None, names=None):
+def build_arrays(ex, tz_file=None, names=None, dtype="uint8"):
     """
     Day grid, daily tz track and a lazy generator of npz dicts (one per group and device).
 
     Time zone is finished here, before any ``-l`` / ``localize`` shift: record
-    evidence, then ``tz_fix`` for Fitbit and Samsung, then a user tz file if one
+    evidence, then ``tz_fix`` for Fitbit and Samsung Health, then a user tz file if one
     was passed. The minute grids in the yielded dicts are still on the export
     clocks.
 
@@ -81,6 +156,9 @@ def build_arrays(ex, tz_file=None, names=None):
         ``motionscope_locations_v1`` file. On the days it covers, its offset wins.
     names : sequence of str, optional
         Groups and devices to yield. The info dict still lists every available name.
+    dtype : {"uint8", "uint16"}, default "uint8"
+        Type of steps, bpm, rhr, hrv and weight; values are clipped to its range.
+        sleep is always uint8.
 
     Returns
     -------
@@ -88,6 +166,7 @@ def build_arrays(ex, tz_file=None, names=None):
         ``(name, data)`` pairs, and an info dict (key ``_tz`` holds ``(idate, tz, tz_src)``
         and must be popped before returning the summary).
     """
+    dtype = grid.uint_dtype(dtype)
     info = {"warnings": list(ex.warnings)}
     t0 = [ex.records[k]["t0"] for k in MINUTE_TRACKS if len(ex.records[k]["t0"])]
     t1 = [ex.records[k]["t1"] for k in MINUTE_TRACKS if len(ex.records[k]["t1"])]
@@ -136,7 +215,7 @@ def build_arrays(ex, tz_file=None, names=None):
         selections = {n: selections[n] for n in names}
     common = {"idate": idate, "tz": tz, "tz_src": tz_src,
               "location": _location_array(ex, idate, tz, tz_src, tz_file)}
-    return _iter_arrays(ex, selections, common, idate, rows, force=names is not None), info
+    return _iter_arrays(ex, selections, common, idate, rows, force=names is not None, dtype=dtype), info
 
 
 def metadata_json(fields):
@@ -253,7 +332,7 @@ def _render_minutes(ex, sel, idate):
     for key in MINUTE_TRACKS:
         record = ex.records[key]
         chosen = sel[record["src"]] if len(record["src"]) else np.zeros(0, bool)
-        values = grid.to_uint8(grid.render(
+        values = grid.to_uint(grid.render(
             key, record["t0"][chosen], record["t1"][chosen], record["value"][chosen],
             record["src"][chosen], idate))
         if (values > 0).any():
@@ -262,8 +341,8 @@ def _render_minutes(ex, sel, idate):
 
 
 def _impute_tz(ex, idate, tz, tz_src):
-    """Fill missing daily offsets on Fitbit and Samsung. Timestamps stay unless the searches are much surer."""
-    if getattr(ex, "platform", None) not in ("fitbit", "samsung"):
+    """Fill missing daily offsets on Fitbit and Samsung Health. Timestamps stay unless the searches are much surer."""
+    if getattr(ex, "platform", None) not in ("fitbit", "samsunghealth"):
         return
     sel = _tz_source(ex)
     if sel is None:
@@ -331,8 +410,8 @@ def _location_array(ex, idate, tz, tz_src, tz_file):
     return out if hit else None
 
 
-def _iter_arrays(ex, selections, common, idate, rows, force=False):
-    """Yield ``(name, npz dict)`` for each selected group and device."""
+def _iter_arrays(ex, selections, common, idate, rows, force=False, dtype="uint8"):
+    """Yield ``(name, npz dict)`` for each selected group and device. sleep is uint8, other tracks ``dtype``."""
     u = ex.userdata
     tz, tz_src = common["tz"], common["tz_src"]
     known_tz = bool((tz != tzm.TZ_NONE).any())
@@ -344,11 +423,11 @@ def _iter_arrays(ex, selections, common, idate, rows, force=False):
             r = ex.records[k]
             m = sel[r["src"]] if len(r["src"]) else np.zeros(0, bool)
             x = grid.render(k, r["t0"][m], r["t1"][m], r["value"][m], r["src"][m], idate)
-            rendered[k] = grid.to_uint8(x)
+            rendered[k] = grid.to_uint(x, "uint8" if k == "sleep" else dtype)
         for k in DAILY_TRACKS:
             r = ex.records[k]
             m = sel[r["src"]] if len(r["src"]) else np.zeros(0, bool)
-            rendered[k] = grid.to_uint8(grid.daily(r["t0"][m], r["value"][m], idate))
+            rendered[k] = grid.to_uint(grid.daily(r["t0"][m], r["value"][m], idate), dtype)
         data = {"idate": common["idate"]}
         for k in ("steps", "sleep", "bpm", "rhr", "hrv", "weight"):
             if (rendered[k] > 0).any():
@@ -398,7 +477,7 @@ def save_npz(path, data):
     np.savez_compressed(path, **dict(items))
 
 
-def write(ex, path, out_dir, user=None, localize=False, tz_file=None, t_parse=None):
+def write(ex, path, out_dir, user=None, localize=False, tz_file=None, t_parse=None, dtype="uint8"):
     """
     Write one ``.npz`` per group and device into ``out_dir``. Nothing else is written.
 
@@ -419,6 +498,9 @@ def write(ex, path, out_dir, user=None, localize=False, tz_file=None, t_parse=No
         ``motionscope_locations_v1`` file.
     t_parse : float, optional
         Seconds already spent reading the export.
+    dtype : {"uint8", "uint16"}, default "uint8"
+        Type of steps, bpm, rhr, hrv and weight; values are clipped to its range.
+        sleep is always uint8.
 
     Returns
     -------
@@ -432,7 +514,7 @@ def write(ex, path, out_dir, user=None, localize=False, tz_file=None, t_parse=No
         p = str(path).rstrip("/")
         user = os.path.basename(os.path.dirname(p) if os.path.isfile(p) else p)
 
-    arrays, info = build_arrays(ex, tz_file)
+    arrays, info = build_arrays(ex, tz_file, dtype=dtype)
     info.pop("_tz")
     info.pop("devices")
     os.makedirs(out_dir, exist_ok=True)
@@ -455,6 +537,7 @@ def write(ex, path, out_dir, user=None, localize=False, tz_file=None, t_parse=No
         "input": os.path.abspath(os.path.expanduser(str(path))),
         "user": user,
         "localized": bool(localize),
+        "dtype": grid.uint_dtype(dtype).name,
         "tz_file": tz_file,
         "clocks": dict(ex.clocks),
         "records": {k: int(len(v["t0"])) for k, v in ex.records.items()},

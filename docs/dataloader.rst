@@ -13,17 +13,17 @@ Fitbit
    :members:
    :inherited-members:
 
-Health Kit
-----------
+Apple Health
+------------
 
-.. autoclass:: mhealthdata.parsers.HealthkitLoader
+.. autoclass:: mhealthdata.parsers.AppleHealthLoader
    :members:
    :inherited-members:
 
 Samsung Health
 --------------
 
-.. autoclass:: mhealthdata.parsers.ShealthLoader
+.. autoclass:: mhealthdata.parsers.SamsungHealthLoader
    :members:
    :inherited-members:
 

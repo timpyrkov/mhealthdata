@@ -22,7 +22,7 @@ from collections import Counter
 import numpy as np
 
 from mhealthdata.parsers import Archive
-from mhealthdata.healthkit import HealthkitExport
+from mhealthdata.export import Export
 
 SLEEP_LEVELS = {"wake": 1, "awake": 1, "restless": 4, "asleep": 6, "light": 5, "deep": 7, "rem": 3, "unknown": 2}
 EPOCH_ORD = 719163
@@ -102,13 +102,11 @@ def parse_export(path):
 
     Returns
     -------
-    HealthkitExport
+    mhealthdata.export.Export
         Records, sources, clocks, and time-zone evidence.
     """
     a = Archive(path)
-    ex = HealthkitExport()
-    ex.platform = "fitbit"
-    ex.clocks = {"steps": "UTC", "sleep": "Local", "bpm": "UTC"}
+    ex = Export("fitbit", {"steps": "UTC", "sleep": "Local", "bpm": "UTC"})
     try:
         _parse(a, ex)
     finally:
@@ -455,8 +453,8 @@ def prepare(ex):
     ex.day_places = None
 
 
-def process(path, out_dir, user=None, localize=False, tz_file=None, **kw):
-    """Fitbit export -> ``out_dir`` (same files as HealthKit).
+def process(path, out_dir, user=None, localize=False, tz_file=None, dtype="uint8", **kw):
+    """Fitbit export -> ``out_dir`` (same files as Apple Health).
 
     Parameters
     ----------
@@ -470,6 +468,8 @@ def process(path, out_dir, user=None, localize=False, tz_file=None, **kw):
         Put every track on local time.
     tz_file : str, optional
         ``motionscope_locations_v1`` file.
+    dtype : {"uint8", "uint16"}, default "uint8"
+        Type of steps, bpm, rhr, hrv and weight; values are clipped to its range. sleep is always uint8.
 
     Returns
     -------
@@ -477,4 +477,4 @@ def process(path, out_dir, user=None, localize=False, tz_file=None, **kw):
         The run summary from :func:`mhealthdata.export.write`.
     """
     from mhealthdata.parsers import FitbitLoader
-    return FitbitLoader(path).save(out_dir, user=user, localize=localize, tz_file=tz_file)
+    return FitbitLoader(path).save(out_dir, user=user, localize=localize, tz_file=tz_file, dtype=dtype)

@@ -44,19 +44,20 @@ Quick start
 
 **Command line**::
 
-	python -m mhealthdata healthkit ~/Downloads/export.zip ~/out
-	python -m mhealthdata samsung ~/Downloads/samsunghealth_user_20240720120000.zip ~/out
+	python -m mhealthdata applehealth ~/Downloads/export.zip ~/out
+	python -m mhealthdata samsunghealth ~/Downloads/samsunghealth_user_20240720120000.zip ~/out
 	python -m mhealthdata fitbit ~/Downloads/MyFitbitData.zip ~/out -l
 	python -m mhealthdata googlehealth ~/Downloads/takeout.zip ~/out -l
 
-``-l`` puts every track on local time. The output folder holds only ``.npz`` files: ``All.npz``, ``Mobile.npz``,
+``-l`` puts every track on local time. ``--uint16`` stores steps, bpm, rhr, hrv, and weight as uint16 (0-65535)
+instead of uint8 (0-255); sleep stays uint8. The output folder holds only ``.npz`` files: ``All.npz``, ``Mobile.npz``,
 ``Wearable.npz``, ``Mobapp.npz``, and one npz per device.
 
 **Python**::
 
 	import mhealthdata
 
-	wd = mhealthdata.HealthkitLoader('~/Downloads/export.zip')   # or ShealthLoader / FitbitLoader / GoogleHealthLoader
+	wd = mhealthdata.AppleHealthLoader('~/Downloads/export.zip')   # or SamsungHealthLoader / FitbitLoader / GoogleHealthLoader
 	print(wd.devices)    # ['All', 'Mobile', 'Wearable', 'Mobapp', 'iPhone', 'Apple_Watch', ...]
 	data = wd.get_device_data('Wearable', localize=True)
 	wd.save('~/out')     # same files as the command line
@@ -94,7 +95,8 @@ Data Analysis and Visualization
 
 - Zero values indicate missing data (also not walking and not sleeping for ``steps`` and ``sleep``)
 - The day grid is padded to full weeks (Monday through Sunday), so some days at the beginning and at the end may be empty
-- ``metadata`` is a JSON string. Its clock labels are ``"UTC"`` or ``"Local"``; ``tz`` is the local - UTC offset in
+- ``metadata`` is a JSON string. Its ``platform`` is ``AppleHealth``, ``SamsungHealth``, ``Fitbit``, or ``GoogleHealth``.
+  Its clock labels are ``"UTC"`` or ``"Local"``; ``tz`` is the local - UTC offset in
   minutes per day (-1 = unknown) and ``tz_src`` says where it came from. ``location`` is a zone name per day
   (``Europe/Madrid``), or ``""`` when that day has none
 
@@ -125,10 +127,21 @@ Time zones
 The arrays keep that clock unless you pass ``-l`` or ``localize=True``. ``tz`` is -1 on a day with no evidence. Localizing moves every track to local time; a day that is still unknown takes the nearest observed offset and ``tz_src`` 7 (guessed). ``-u`` / ``--usetzfromfile`` replaces the offset on every day the file covers.
 
 
+Upgrading from 0.2.1
+--------------------
+
+- Apple Health and Samsung Health names now follow one pattern. The old names are gone:
+
+  - ``HealthkitLoader`` -> ``AppleHealthLoader``, ``ShealthLoader`` -> ``SamsungHealthLoader``
+  - modules ``mhealthdata.healthkit`` -> ``mhealthdata.applehealth``, ``mhealthdata.samsung`` -> ``mhealthdata.samsunghealth``
+  - command line ``healthkit`` -> ``applehealth``, ``samsung`` -> ``samsunghealth``
+  - ``platform`` in the npz ``metadata``: ``HealthKit`` -> ``AppleHealth`` (``SamsungHealth``, ``Fitbit``, ``GoogleHealth`` are unchanged)
+
+
 Upgrading from 0.1
 ------------------
 
-- ``HealthkitLoader``, ``ShealthLoader``, and ``FitbitLoader`` keep their names. ``GoogleHealthLoader`` is new. Pass the export zip, or a folder that holds it. There is no ``load()``, no ``.df``, and no ``dataframes``.
+- ``FitbitLoader`` keeps its name; ``HealthkitLoader`` and ``ShealthLoader`` are now ``AppleHealthLoader`` and ``SamsungHealthLoader`` (see above). ``GoogleHealthLoader`` is new. Pass the export zip, or a folder that holds it. There is no ``load()``, no ``.df``, and no ``dataframes``.
 - Device names are ``All``, ``Mobile``, ``Wearable``, ``Mobapp``, then one name per device. The old lowercase ``all`` / ``wearable`` keys are gone.
 - Arrays stay on the export's own clock unless you pass ``-l`` or ``localize=True``. ``tz`` is int16 minutes, local minus UTC, and -1 on an unknown day. ``tz_src`` says where that value came from.
 - ``mhealthdata[legacy]`` is no longer an install extra.

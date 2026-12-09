@@ -14,6 +14,8 @@ MIN_PER_DAY = 1440
 SEC_PER_DAY = 86400
 # Unix epoch as a proleptic Gregorian ordinal (date.toordinal())
 EPOCH_ORDINAL = dt.date(1970, 1, 1).toordinal()
+# Storage types for steps, bpm, rhr, hrv and weight. sleep codes (0-7) are always uint8.
+UINT_TYPES = ("uint8", "uint16")
 
 # Most detailed sleep stage wins when records overlap:
 # deep/rem/light > asleep > awake > in bed (no_stage) > no_sleep
@@ -191,17 +193,46 @@ def daily(t0, value, idate):
     return out
 
 
-def to_uint8(x):
-    """Round and clip to uint8; NaN -> 0 (= no data).
+def uint_dtype(dtype):
+    """Storage type of the value tracks: ``"uint8"`` or ``"uint16"``.
+
+    Parameters
+    ----------
+    dtype : str or numpy dtype
+        ``"uint8"`` (values 0-255) or ``"uint16"`` (values 0-65535).
+
+    Returns
+    -------
+    numpy.dtype
+
+    Raises
+    ------
+    ValueError
+        For any other type.
+    """
+    try:
+        d = np.dtype(dtype)
+    except TypeError:
+        d = None
+    if d is None or d.name not in UINT_TYPES:
+        raise ValueError(f"dtype must be one of {UINT_TYPES}, not {dtype!r}")
+    return d
+
+
+def to_uint(x, dtype="uint8"):
+    """Round and clip to the range of ``dtype``; NaN -> 0 (= no data).
 
     Parameters
     ----------
     x : array_like
         Numeric values. NaN becomes 0.
+    dtype : {"uint8", "uint16"}, default "uint8"
+        Output type. Values are clipped to 0-255 or 0-65535.
 
     Returns
     -------
-    ndarray of uint8
+    ndarray of ``dtype``
     """
+    d = uint_dtype(dtype)
     x = np.nan_to_num(np.asarray(x, np.float64), nan=0.0)
-    return np.clip(np.rint(x), 0, 255).astype(np.uint8)
+    return np.clip(np.rint(x), 0, np.iinfo(d).max).astype(d)

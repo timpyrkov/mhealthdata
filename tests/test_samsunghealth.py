@@ -6,7 +6,7 @@ import zipfile
 
 import numpy as np
 
-from mhealthdata import samsung
+from mhealthdata import samsunghealth
 from mhealthdata.tz import TZ_SRC
 
 TS = "20240720120000"
@@ -83,11 +83,11 @@ def make_export(path):
     return path
 
 
-def test_samsung(tmp_path):
+def test_samsunghealth(tmp_path):
     from mhealthdata import parsers
     z = make_export(tmp_path / "export.zip")
-    assert samsung.is_samsung_export(z)
-    run = samsung.process(z, tmp_path / "out", user="U")
+    assert samsunghealth.is_samsunghealth_export(z)
+    run = samsunghealth.process(z, tmp_path / "out", user="U")
     out = tmp_path / "out"
     assert run["clocks"] == {"steps": "Local", "sleep": "UTC", "bpm": "UTC"}
     a = np.load(out / "All.npz")
@@ -124,7 +124,7 @@ def test_samsung(tmp_path):
         assert a["location"][i] == "Europe/Madrid"
         assert "41.39" not in a["location"].tolist()
     # -l: steps stay, sleep and bpm move to local
-    samsung.process(z, tmp_path / "loc", localize=True)
+    samsunghealth.process(z, tmp_path / "loc", localize=True)
     b = np.load(tmp_path / "loc" / "All.npz")
     assert np.array_equal(a["steps"], b["steps"])
     assert b["bpm"][i, 10 * 60 + 5] == 85
