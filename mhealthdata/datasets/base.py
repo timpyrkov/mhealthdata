@@ -24,6 +24,7 @@ import pandas as pd
 from mhealthdata import grid, export
 
 TRACKS = ("steps", "sleep", "bpm")
+DAILY = ("rhr", "hrv", "weight")     # one value per day (median of the day's records)
 NPZ_DIR = "dailynpz"
 USERDATA = "userdata.csv"
 LOGFILE = "parse_log.md"
@@ -247,8 +248,9 @@ def sample_npz(records, platform, device, dtype="uint8"):
     """
     Records of one sample -> npz dict on a week-padded day grid (Monday to Sunday).
 
-    ``steps`` is always present (all zeros when the sample has none). ``sleep`` and ``bpm``
-    are present when they have data. ``metadata`` holds only ``platform`` and ``device``.
+    ``steps`` is always present (all zeros when the sample has none). ``sleep``, ``bpm`` and
+    the daily ``rhr``, ``hrv``, ``weight`` (median per day) are present when they have data.
+    ``metadata`` holds only ``platform`` and ``device``.
 
     Parameters
     ----------
@@ -257,7 +259,7 @@ def sample_npz(records, platform, device, dtype="uint8"):
     platform, device : str
         Metadata values.
     dtype : {"uint8", "uint16"}
-        Type of ``steps`` and ``bpm``. ``sleep`` is uint8.
+        Type of ``steps``, ``bpm``, ``rhr``, ``hrv`` and ``weight``. ``sleep`` is uint8.
 
     Returns
     -------
@@ -267,10 +269,12 @@ def sample_npz(records, platform, device, dtype="uint8"):
     """
     dtype = grid.uint_dtype(dtype)
     arrays = {k: records[k].arrays() for k in TRACKS if k in records and len(records[k])}
-    if not arrays:
+    daily = {k: records[k].arrays() for k in DAILY if k in records and len(records[k])}
+    if not arrays and not daily:
         return None, {}
-    first = min(int(t0.min()) for t0, _, _ in arrays.values())
-    last = max(int(max(t0.max(), t1.max() - 1)) for t0, t1, _ in arrays.values())
+    spans = list(arrays.values()) + list(daily.values())
+    first = min(int(t0.min()) for t0, _, _ in spans)
+    last = max(int(max(t0.max(), t1.max() - 1)) for t0, t1, _ in spans)
     first_day, last_day = int(grid.seconds_to_ordinal(first)), int(grid.seconds_to_ordinal(last))
     idate = grid.make_idate(first_day, last_day)
     data = {"idate": idate}
@@ -281,6 +285,8 @@ def sample_npz(records, platform, device, dtype="uint8"):
             data[k] = grid.to_uint(x, "uint8" if k == "sleep" else dtype)
         elif k == "steps":
             data[k] = np.zeros((len(idate), grid.MIN_PER_DAY), dtype)
+    for k, (t0, _, v) in daily.items():              # daily median, same dtype rule as steps and bpm
+        data[k] = grid.to_uint(grid.daily(t0, v, idate), dtype)
     data = {k: data[k] for k in export.NPZ_KEYS if k in data}
     data["metadata"] = export.metadata_json({"platform": platform or UNKNOWN, "device": device or UNKNOWN})
     long_records = sum(int(((t1 - t0) > grid.SEC_PER_DAY).sum()) for t0, t1, _ in arrays.values())

@@ -19,7 +19,8 @@ def mdy(t):
 
 def make_export(path):
     steps, hr, sleep = [], [], []
-    for d in DAYS:
+    for k_day, d in enumerate(DAYS):
+        short = 2 * k_day        # minutes: real nights differ; a repeated night is a manual entry
         # local night 23:00 -> 07:00 = UTC 21:00 -> 05:00; data of the UTC day before ``d``
         for k in range(0, 24 * 60, 2):
             t = dt.datetime.combine(d, dt.time()) - dt.timedelta(days=1) + dt.timedelta(minutes=k)
@@ -30,11 +31,12 @@ def make_export(path):
         sleep.append({
             "logId": int(d.strftime("%Y%m%d")), "dateOfSleep": d.isoformat(), "mainSleep": True,
             "startTime": start.strftime("%Y-%m-%dT%H:%M:%S.000"),
-            "endTime": (start + dt.timedelta(hours=8)).strftime("%Y-%m-%dT%H:%M:%S.000"), "type": "stages",
+            "endTime": (start + dt.timedelta(hours=8, minutes=-short)).strftime("%Y-%m-%dT%H:%M:%S.000"),
+            "type": "stages",
             "levels": {"data": [
                 {"dateTime": start.strftime("%Y-%m-%dT%H:%M:%S.000"), "level": "light", "seconds": 4 * 3600},
                 {"dateTime": (start + dt.timedelta(hours=4)).strftime("%Y-%m-%dT%H:%M:%S.000"),
-                 "level": "deep", "seconds": 4 * 3600}],
+                 "level": "deep", "seconds": 4 * 3600 - 60 * short}],
                 "shortData": [{"dateTime": (start + dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.000"),
                                "level": "wake", "seconds": 120}]}})
     root = "MyFitbitData/User"

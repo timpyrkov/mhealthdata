@@ -228,7 +228,9 @@ def align_nights(nights, steps, bpm, step=60, lo=-720, hi=840, window=3, margin=
     share inside) + (mean HR around − mean HR inside) / 10 bpm. Single nights are noisy (people
     lie awake, sleep detection is fuzzy), so each night uses the mean score curve of the nights
     within ``window`` days around it. The best shift is kept when it beats every shift at least
-    1 h away by ``margin`` and scores at least ``min_score``.
+    1 h away by ``margin`` and scores at least ``min_score``. A night that repeats the night
+    before or after to the minute (same start time and length) is a manual or default entry and
+    is left out.
 
 
     Parameters
@@ -251,9 +253,16 @@ def align_nights(nights, steps, bpm, step=60, lo=-720, hi=840, window=3, margin=
     Returns
     -------
     (dict, dict)
-        {local date ordinal: offset}, and counts of aligned / ambiguous / no-data nights.
+        {local date ordinal: offset}, and counts of aligned / ambiguous / no-data / repeated nights.
     """
     stats = Counter()
+    nights = sorted(nights, key=lambda x: x[2])
+    shape = [((s % 1440), e - s, day) for s, e, day in nights]
+    repeated = [any(j != i and abs(shape[j][2] - shape[i][2]) == 1 and shape[j][:2] == shape[i][:2]
+                    for j in (i - 1, i + 1) if 0 <= j < len(shape)) for i in range(len(shape))]
+    if any(repeated):
+        stats["repeated"] = int(sum(repeated))
+        nights = [n for n, r in zip(nights, repeated) if not r]
     if not nights or len(bpm["t0"]) == 0:
         stats["no_data"] = len(nights)
         return {}, dict(stats)

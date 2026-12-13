@@ -1,90 +1,77 @@
 """
 Infer local-minus-UTC by lining up steps, sleep, and heart rate.
 
-One track must be on local time and the other on UTC. Walking raises heart
-rate within a minute, so the offset that puts stepped minutes onto the higher
-heart rates is the time zone. Heart rate is compared minute by minute. The
-candidate offsets run from UTC−12 to UTC+14, and 15 minutes is only the
-spacing of that grid (India and Nepal fall on it).
+One track must be on local time and the other on UTC. The candidate offsets
+run from UTC−12 to UTC+14 in 15-minute steps (India and Nepal fall on that
+grid). For every day and every candidate offset, the UTC track is read at
+local time minus the offset and compared with the local track:
 
-Each day is scored from a centered 5-day window:
+- steps and heart rate: mean heart rate on minutes with steps minus on
+  minutes with none (walking raises heart rate within a minute);
+- steps and sleep: share of awake minutes with steps minus share of sleep
+  minutes with steps (every sleep code above 0 counts as sleep, awake
+  included);
+- sleep and heart rate: the heart-rate change at the edges of a sleep
+  episode (down across the onset, up after waking; 21-minute smooth,
+  10-minute difference), and separately the overnight dip (mean heart rate
+  outside sleep minus inside it), which keeps the steep change of a workout
+  from passing for a sleep edge.
 
-    score(offset) = mean heart rate on minutes with steps
-                    − mean heart rate on minutes with none
+Each score grid becomes a cost grid. The scores are averaged over a centered
+3-day window (days without a score are skipped). The cost of an offset is
+how far its score is below the day's best, divided by a scale in the units of
+that score, and capped at 2, so a single odd day cannot dominate. A broad
+peak leaves small costs around the best offset. Only days with data of their
+own carry costs. The others cost the same for every offset and never force
+a choice. A sleep record that repeats the previous or the next day to the
+minute is a manual or default entry, so it is not evidence for the searches
+that use sleep.
 
-The search is coarse, then fine. The best whole hour is chosen first. The
-15-minute steps are then tried only inside that hour (plus or minus 60
-minutes). A day is a candidate when that score is at least 3 bpm and beats
-every offset an hour or more away by at least 1.5 bpm.
+``tz_fix`` adds the costs of every pairwise search whose two clocks differ.
+Next to another search, sleep against heart rate counts a quarter: its edge
+score is noisy and the overnight dip leans earlier (heart rate keeps falling
+through the night), so it fills days the other searches cannot score but
+does not steer the path on days they can.
+An offset stamped on the records (a time offset, a zone tag, a GPS fix, the
+export day) is an observation: the path must pass within 15 minutes of it on
+that day. The searches fill the days between stamps and decide where a
+change between two stamped zones falls. (The 3-day window spreads the
+surrounding zone over a short trip, so the searches are not independent
+evidence against a stamp there.)
 
-A candidate becomes a zone only when it persists. Consecutive days within 15
-minutes of the run's own median are one stay. A stay is kept when it lasts at
-least 3 days, or when it is shorter but the contrast is at least 8 bpm and the
-margin at least 4 bpm (a short trip the day itself is sure about). Other days
-stay unknown. The stay is reported as its median offset, so a one-bin wobble
-does not move the zone.
+One offset per day is then chosen for the whole record at once, by dynamic
+programming: the sum of the day costs, plus 4 for every change of offset.
+A short stay survives when its evidence outweighs the two changes it takes:
+about two clear days when steps, sleep and heart rate all agree, about four
+from steps and sleep alone. The settings were tuned on a Fitbit record with
+known locations and on the stability of over a thousand other Fitbit records.
+The path runs over whole hours, plus the record's dominant offset (the
+constant offset with the lowest total cost, so a home zone such as +5:30 is
+kept; only off-hour offsets that zones actually use qualify, since heart rate
+lags sleep onset by a few minutes and would otherwise suggest +0:15) and any
+quarter-hour offset that a stamp reports. Ties go to the dominant offset.
+An offset is reported only on days with evidence of their own; other days
+stay unknown.
 
-Sparse heart-rate days leave a flat peak, and the 15-minute step then hops
-between neighboring hours for a few days at a time. A wider pass removes that
-hop, and it uses only days up to today so a change cannot be reported before
-it has happened. The best whole hour of the trailing 15 days is held until a
-different hour has led for 7 days. The change is then dated on the first of
-those days where a trailing 5-day window already showed the new hour, and no
-more than 14 days before the confirmation. A called day within an hour of
-that hour takes it. A day further away keeps its own call, and a day with no
-call stays unknown.
+The confidence of a day is how much the best path cost rises when that day is
+forced to an offset an hour or more away, in the same cost units.
 
-``steps_clock`` fixes the sign. ``"Local"`` means the steps grid is already on
-local time and the other grid is UTC. ``"UTC"`` means the opposite. In both
-cases a positive result is minutes by which local time is ahead of UTC.
-
-``tz_fix_steps_vs_sleep`` treats every sleep code above 0 as sleep, awake
-included, and chooses the offset that moves steps out of that block.
-
-``tz_fix_sleep_vs_bpm`` uses the heart-rate change at the edges of a sleep
-episode. The rate falls across sleep onset and rises after waking. A
-21-minute smooth, then a 10-minute difference, puts that slope on the onset
-and on the wake. The overnight dip (lower heart rate inside sleep than
-outside it) has to choose an offset within two hours of those edges, which
-drops a steep change that belongs to a workout.
-
-``tz_fix`` runs every pairwise search whose two clocks differ, and keeps a
-confidence with each day: the margin of that search divided by the margin it
-had to clear. Days where the searches land within an hour pool that
-confidence and keep the sharper offset. A disagreement keeps the more
-confident one. Offsets stamped on the records (a time offset, a zone tag, a
-GPS fix, the export day) join the same vote with a fixed confidence. One
-search does not displace a stamp. Two searches that agree with each other
-displace it when, together, they are at least one and a half times as sure.
+``steps_clock`` (or ``sleep_clock``) fixes the sign. ``"Local"`` means that
+grid is already on local time and the other grid is UTC. ``"UTC"`` means the
+opposite. In both cases a positive result is minutes by which local time is
+ahead of UTC.
 
 """
 
 import numpy as np
 
 OFFSETS = np.arange(-12 * 60, 14 * 60 + 1, 15)   # minutes, local − UTC
-WINDOW = 5          # days, centered
-COARSE = 60         # first pass: whole hours only
-REFINE = 60         # then search this far from the winning hour
+WINDOW = 3          # days, centered mean of the day scores
+FAR = 60            # minutes: another zone
+STAY_TOL = 15       # minutes: a stamp matches offsets this close
 MIN_MINUTES = 8     # active and resting minutes with a heart-rate sample, per day
-MIN_CONTRAST = 3.0  # bpm, best active−rest gap
-MIN_MARGIN = 1.5    # bpm, best minus the best offset >= 60 min away
-FAR = 60            # minutes
-MIN_STAY = 3        # days a new zone must last
-STAY_TOL = 15       # minutes of wobble still counted as the same stay
-SHORT_CONTRAST = 8.0  # bpm, a shorter stay may pass when the day is this sure
-SHORT_MARGIN = 4.0
-WIDE = 15           # trailing days for the confirmed whole hour
-HOLD = 7            # days a new hour must lead before the change is accepted
-ANCHOR = 5          # trailing days that date the onset of that change
-LOOKBACK = 14       # days the onset may sit before the confirmation
-# Sleep overlap is a fraction of minutes, not a heart-rate gap.
-SLEEP_MINUTES = 60
-SLEEP_CONTRAST = 0.05
-SLEEP_MARGIN = 0.02
-SLEEP_SHORT_CONTRAST = 0.10
-SLEEP_SHORT_MARGIN = 0.04
-SLEEP_BACK = 4          # days a confirmed sleep change may be pulled back
-SPIKE = 120             # minutes, a one-day jump this far from both neighbors is dropped
+SLEEP_MINUTES = 60  # sleep and awake minutes, per day
+DIP_MINUTES = 60    # sleep and awake minutes with a heart-rate sample, per day
 # Heart-rate slope at sleep onset and wake, in bpm of the smoothed difference.
 EDGE_SMOOTH = 21
 EDGE_STEP = 10
@@ -93,16 +80,17 @@ EDGE_EPISODE = 120      # minutes, shorter episodes are not used as edges
 EDGE_ONSET = (-15, 30)  # minutes around the start
 EDGE_WAKE = (0, 40)     # minutes after the end
 EDGE_MINUTES = 8
-EDGE_CONTRAST = 1.5
-EDGE_MARGIN = 0.75
-EDGE_SHORT_CONTRAST = 4.0
-EDGE_SHORT_MARGIN = 2.0
-EDGE_AGREE = 120        # minutes, the slope and the overnight dip must land this close
-DIP_MINUTES = 60
-# A timestamp on the record, in the same units as margin / gate.
-STAMP_CONF = 4.0
-# Two searches displace a stamp only when their pooled confidence clears this multiple of the stamp.
-STAMP_BEAT = 1.5
+# Score units per unit of cost.
+BPM_SCALE = 1.5         # bpm, steps against heart rate
+SLEEP_SCALE = 0.1       # share of minutes, steps against sleep
+EDGE_SCALE = 3.0        # bpm of the smoothed difference, sleep edges against heart rate
+DIP_SCALE = 3.0         # bpm, overnight dip
+COST_CAP = 2.0          # most one search can cost on one day
+HR_WEIGHT = 0.25        # sleep against heart rate, next to another search: fills days, does not steer
+SWITCH = 4.0            # cost of one change of offset
+TIE = 1e-3              # per hour from the dominant offset, per day with evidence
+# Offsets off the whole hour that zones actually use (minutes), with their DST variants.
+QUARTER_ZONES = (-570, -210, -150, 210, 270, 330, 345, 390, 525, 570, 630, 765, 825)
 # tz_src codes that are an observation, not another alignment: record, tag, gps, export, file.
 STAMP_SRC = (1, 2, 3, 4, 6)
 
@@ -125,20 +113,15 @@ def tz_fix_steps_vs_bpm(steps, bpm, steps_clock):
     ndarray
         One offset per day, in minutes. Unknown days are NaN.
     """
-    hat, _ = _pair_steps_bpm(steps, bpm, steps_clock)
-    return hat
+    return _path(_steps_bpm(steps, bpm, steps_clock), None, len(steps))[0]
 
 
 def tz_fix_steps_vs_sleep(steps, sleep, steps_clock):
     """Minutes, local − UTC, from steps and sleep. Unknown days are NaN.
 
-    Every code above 0 counts as sleep, awake included. The offset is the one
-    that leaves the fewest stepped minutes inside that block and the most
-    outside it. ``steps_clock`` fixes the sign. Sleep is on the other clock.
-
-    After a change is accepted, it is pulled back through at most four days
-    that already choose the new hour on their own and are still on the old
-    one. A one-day spike more than two hours from both neighbors is removed.
+    Every code above 0 counts as sleep, awake included. The best offset leaves
+    the fewest stepped minutes inside that block and the most outside it.
+    ``steps_clock`` fixes the sign. Sleep is on the other clock.
 
     Parameters
     ----------
@@ -152,8 +135,7 @@ def tz_fix_steps_vs_sleep(steps, sleep, steps_clock):
     ndarray
         One offset per day, in minutes. Unknown days are NaN.
     """
-    hat, _ = _pair_steps_sleep(steps, sleep, steps_clock)
-    return hat
+    return _path(_steps_sleep(steps, sleep, steps_clock), None, len(steps))[0]
 
 
 def tz_fix_sleep_vs_bpm(sleep, bpm, sleep_clock):
@@ -165,9 +147,10 @@ def tz_fix_sleep_vs_bpm(sleep, bpm, sleep_clock):
     10-minute change: down across the start (from 15 minutes before to 30
     after) and up across the first 40 minutes after the end.
 
-    The same offset also has to put the lower heart rates inside sleep and
-    the higher ones outside it, within two hours of the edges. ``sleep_clock``
-    fixes the sign. Heart rate is on the other clock.
+    The overnight dip (lower heart rate inside sleep than outside it) is a
+    second score on the same days, so a steep change from a workout does not
+    pass for a sleep edge. ``sleep_clock`` fixes the sign. Heart rate is on the
+    other clock.
 
     Parameters
     ----------
@@ -181,24 +164,19 @@ def tz_fix_sleep_vs_bpm(sleep, bpm, sleep_clock):
     ndarray
         One offset per day, in minutes. Unknown days are NaN.
     """
-    hat, _ = _pair_sleep_bpm(sleep, bpm, sleep_clock)
-    return hat
+    return _path(_sleep_bpm(sleep, bpm, sleep_clock), None, len(sleep))[0]
 
 
 def tz_fix(steps=None, sleep=None, bpm=None, steps_clock=None, sleep_clock=None,
            bpm_clock=None, tz_ref=None):
     """Minutes local − UTC, and a confidence for each day.
 
-    Every pairwise search whose clocks differ is run. Its confidence is the
-    margin divided by the margin that search requires, so the three scores
-    share a scale. Searches that land within an hour pool their confidence.
-    A disagreement keeps the more confident offset.
+    Every pairwise search whose clocks differ adds its cost grid, and one
+    path of offsets is chosen for the whole record (see the module notes).
 
     ``tz_ref`` is one offset per day taken from the records: a stamped time
     offset, a zone tag, a GPS fix, or the export day. Empty days are NaN.
-    A stamp joins the vote with a fixed confidence. A single search does not
-    displace it. Two searches that agree with each other can, when their
-    pooled confidence is at least one and a half times the stamp.
+    A stamped day keeps its stamp; the searches fill the other days.
 
     Parameters
     ----------
@@ -215,24 +193,144 @@ def tz_fix(steps=None, sleep=None, bpm=None, steps_clock=None, sleep_clock=None,
         Offset in minutes, and a confidence, one value per day. Unknown offsets are NaN.
     """
     n = _length(steps, sleep, bpm)
-    searches = []
-    if (steps is not None and bpm is not None
-            and steps_clock in ("Local", "UTC") and bpm_clock in ("Local", "UTC")
-            and bpm_clock != steps_clock):
-        searches.append(_pair_steps_bpm(steps, bpm, steps_clock))
-    if (steps is not None and sleep is not None
-            and steps_clock in ("Local", "UTC") and sleep_clock in ("Local", "UTC")
-            and sleep_clock != steps_clock):
-        searches.append(_pair_steps_sleep(steps, sleep, steps_clock))
-    if (sleep is not None and bpm is not None
-            and sleep_clock in ("Local", "UTC") and bpm_clock in ("Local", "UTC")
-            and sleep_clock != bpm_clock):
-        searches.append(_pair_sleep_bpm(sleep, bpm, sleep_clock))
+    clocks = ("Local", "UTC")
+    parts = []
+    if (steps is not None and bpm is not None and steps_clock in clocks
+            and bpm_clock in clocks and bpm_clock != steps_clock):
+        parts += _steps_bpm(steps, bpm, steps_clock)
+    if (steps is not None and sleep is not None and steps_clock in clocks
+            and sleep_clock in clocks and sleep_clock != steps_clock):
+        parts += _steps_sleep(steps, sleep, steps_clock)
+    if (sleep is not None and bpm is not None and sleep_clock in clocks
+            and bpm_clock in clocks and sleep_clock != bpm_clock):
+        parts += _sleep_bpm(sleep, bpm, sleep_clock, HR_WEIGHT if parts else 1.0)
     stamp = _as_offset(tz_ref, n) if tz_ref is not None else None
-    if not searches and stamp is None:
+    return _path(parts, stamp, n)
+
+
+def _steps_bpm(steps, bpm, steps_clock):
+    """Cost parts of steps against heart rate: (score grid, days with data, scale, weight)."""
+    _clock(steps_clock)
+    grid = _separation(steps, bpm, steps_clock == "Local", OFFSETS, MIN_MINUTES, True, True)
+    return [(grid, _both(steps, bpm), BPM_SCALE, 1.0)]
+
+
+def _steps_sleep(steps, sleep, steps_clock):
+    """Cost parts of steps against sleep."""
+    _clock(steps_clock)
+    asleep = np.asarray(sleep) > 0
+    walked = (np.asarray(steps) > 0).astype(np.float32)
+    # Sleep is local when steps are UTC, and UTC when steps are local.
+    grid = _separation(asleep, walked, steps_clock == "UTC", OFFSETS, SLEEP_MINUTES, False, False)
+    return [(grid, _both(steps, sleep) & ~_repeated(sleep), SLEEP_SCALE, 1.0)]
+
+
+def _sleep_bpm(sleep, bpm, sleep_clock, weight=1.0):
+    """Cost parts of sleep against heart rate: the edges, and the overnight dip."""
+    _clock(sleep_clock)
+    local = sleep_clock == "Local"
+    on, wake = _sleep_edges(sleep)
+    edge = _edge_scores(on, wake, _heart_slope(bpm), local, OFFSETS)
+    dip = _separation(sleep, bpm, local, OFFSETS, DIP_MINUTES, True, False)
+    days = _both(sleep, bpm) & ~_repeated(sleep)
+    return [(edge, days, EDGE_SCALE, weight), (dip, days, DIP_SCALE, weight)]
+
+
+def _both(a, b):
+    """Days on which both grids have a value above zero."""
+    return (np.asarray(a) > 0).any(1) & (np.asarray(b) > 0).any(1)
+
+
+def _repeated(sleep):
+    """Days whose sleep record repeats the previous or the next day to the minute."""
+    asleep = np.asarray(sleep) > 0
+    has = asleep.any(1)
+    same = (asleep[1:] == asleep[:-1]).all(1) & has[1:] & has[:-1]
+    out = np.zeros(len(asleep), bool)
+    out[1:] |= same
+    out[:-1] |= same
+    return out
+
+
+def _cost(grid, days, scale, weight=1.0):
+    """(N, K) cost of each offset per day, and the days that carry one."""
+    grid = np.array(grid, float, copy=True)
+    finite = np.isfinite(grid)
+    flat = ~(np.where(finite, grid, -np.inf).max(0) > np.where(finite, grid, np.inf).min(0))
+    grid[:, flat] = np.nan                       # a flat day says nothing about the offset
+    scored = _window(grid, WINDOW)
+    finite = np.isfinite(scored)
+    best = np.where(finite, scored, -np.inf).max(0)
+    worst = np.where(finite, scored, np.inf).min(0)
+    carry = days & (best > worst)
+    cost = np.zeros((grid.shape[1], len(OFFSETS)))
+    with np.errstate(invalid="ignore"):
+        part = np.minimum((best[None, :] - scored) / scale, COST_CAP)
+    part = np.where(np.isfinite(part), part, COST_CAP)
+    cost[carry] = weight * part[:, carry].T
+    return cost, carry
+
+
+def _path(parts, stamp, n):
+    """One offset per day for the whole record, and its confidence. Unknown days are NaN."""
+    cost = np.zeros((n, len(OFFSETS)))
+    carry = np.zeros(n, bool)
+    for grid, days, scale, weight in parts:
+        part, has = _cost(grid, days, scale, weight)
+        cost += part
+        carry |= has
+    allowed = (OFFSETS % 60) == 0
+    if stamp is not None and np.isfinite(stamp).any():
+        seen = np.isfinite(stamp)
+        ref = np.where(seen, stamp, 0.0)
+        gap = np.abs(OFFSETS[None, :] - ref[:, None])
+        # Within 15 minutes of the stamp, the stamp itself is cheapest. Further away is not allowed.
+        cost += np.where(seen[:, None], np.where(gap <= STAY_TOL, 0.01 * gap / STAY_TOL, np.inf), 0.0)
+        carry |= seen
+        nearest = np.abs(OFFSETS[None, :] - ref[seen][:, None]).argmin(1)
+        allowed[nearest] = True
+    if not carry.any():
         blank = np.full(n, np.nan)
         return blank, blank.copy()
-    return _fuse(searches, stamp)
+    home = allowed | np.isin(OFFSETS, QUARTER_ZONES)                 # a home zone such as +5:30
+    allowed[int(np.argmin(np.where(home, cost[carry].sum(0), np.inf) + 1e-9 * np.abs(OFFSETS)))] = True
+    path, total = _viterbi(cost, carry, allowed)
+    hat = np.where(carry, OFFSETS[path].astype(float), np.nan)
+    chosen = total[np.arange(n), path]
+    other = np.abs(OFFSETS[None, :] - OFFSETS[path][:, None]) >= FAR
+    conf = np.where(other & np.isfinite(total), total, np.inf).min(1) - chosen
+    return hat, np.where(carry, conf, np.nan)
+
+
+def _viterbi(cost, carry, allowed):
+    """Cheapest path over the allowed offsets: day costs plus SWITCH per change.
+
+    Returns the offset index of each day and, per day and offset, the cost of
+    the cheapest path through it. Ties go to the dominant offset of the record.
+    """
+    days, k = cost.shape
+    total = np.where(allowed, cost[carry].sum(0), np.inf)
+    ref = int(np.argmin(total + 1e-9 * np.abs(OFFSETS)))
+    tie = TIE * np.abs(OFFSETS - OFFSETS[ref]) / 60.0
+    step = np.where(allowed[None, :], cost + np.where(carry[:, None], tie[None, :], 0.0), np.inf)
+    ahead = np.empty((days, k))
+    back = np.zeros((days, k), np.int32)
+    ahead[0] = step[0]
+    for d in range(1, days):
+        prev = ahead[d - 1]
+        j = int(np.argmin(prev))
+        stay = prev <= prev[j] + SWITCH
+        ahead[d] = step[d] + np.where(stay, prev, prev[j] + SWITCH)
+        back[d] = np.where(stay, np.arange(k), j)
+    behind = np.zeros((days, k))
+    for d in range(days - 2, -1, -1):
+        nxt = step[d + 1] + behind[d + 1]
+        behind[d] = np.minimum(nxt, nxt.min() + SWITCH)
+    path = np.empty(days, np.int32)
+    path[-1] = int(np.argmin(ahead[-1]))
+    for d in range(days - 1, 0, -1):
+        path[d - 1] = back[d, path[d]]
+    return path, ahead + behind
 
 
 def _length(*arrays):
@@ -263,106 +361,12 @@ def timestamp_offsets(tz, tz_src):
     return offset
 
 
-def _pair_steps_bpm(steps, bpm, steps_clock):
-    """Steps against heart rate. Returns the offset and its confidence."""
-    _clock(steps_clock)
-    daily = _separation(steps, bpm, steps_clock == "Local", OFFSETS,
-                        MIN_MINUTES, True, True)
-    hat, margin = _from_scores(daily, MIN_CONTRAST, MIN_MARGIN, SHORT_CONTRAST, SHORT_MARGIN)
-    return hat, margin / MIN_MARGIN
-
-
-def _pair_steps_sleep(steps, sleep, steps_clock):
-    """Steps against sleep. Returns the offset and its confidence."""
-    _clock(steps_clock)
-    asleep = np.asarray(sleep) > 0
-    walked = (np.asarray(steps) > 0).astype(np.float32)
-    # Sleep is local when steps are UTC, and UTC when steps are local.
-    if steps_clock == "UTC":
-        daily = _separation(asleep, walked, True, OFFSETS, SLEEP_MINUTES, False, False)
-    else:
-        daily = _separation(asleep, walked, False, OFFSETS, SLEEP_MINUTES, False, False)
-    hat, margin = _from_scores(daily, SLEEP_CONTRAST, SLEEP_MARGIN,
-                               SLEEP_SHORT_CONTRAST, SLEEP_SHORT_MARGIN)
-    before = hat.copy()
-    vote, vote_margin = _day_vote(daily)
-    hat = _backdate(hat, vote, vote_margin, SLEEP_MARGIN, SLEEP_BACK)
-    hat = _drop_spikes(hat)
-    # A one-day spike was sure about the wrong offset. Drop that confidence.
-    margin = np.where(np.abs(before - hat) > SPIKE, np.nan, margin)
-    margin = np.where(np.isfinite(hat), margin, np.nan)
-    return hat, margin / SLEEP_MARGIN
-
-
-def _pair_sleep_bpm(sleep, bpm, sleep_clock):
-    """Sleep against heart rate. Returns the offset and its confidence."""
-    _clock(sleep_clock)
-    local = sleep_clock == "Local"
-    on, wake = _sleep_edges(sleep)
-    slope = _heart_slope(bpm)
-    edge = _edge_scores(on, wake, slope, local, OFFSETS)
-    dip = _separation(sleep, bpm, local, OFFSETS, DIP_MINUTES, True, False)
-    hat, margin = _from_edge(edge, dip)
-    return hat, margin / EDGE_MARGIN
-
-
 def _as_offset(tz_ref, n):
     """``tz_ref`` as one float per day. NaN marks a day with no stamp."""
     ref = np.asarray(tz_ref, float)
     if ref.shape != (n,):
         raise ValueError("tz_ref must have one value per day")
     return ref
-
-
-def _fuse(searches, stamp):
-    """Pick one offset per day. Confidence adds up inside an hour-wide cluster."""
-    n = len(searches[0][0]) if searches else len(stamp)
-    hat = np.full(n, np.nan)
-    conf = np.full(n, np.nan)
-    for i in range(n):
-        votes = []
-        for offset, score in searches:
-            if not np.isfinite(offset[i]):
-                continue
-            certainty = score[i] if np.isfinite(score[i]) and score[i] > 0 else 1.0
-            votes.append((float(offset[i]), float(certainty), False))
-        if stamp is not None and np.isfinite(stamp[i]):
-            votes.append((float(stamp[i]), STAMP_CONF, True))
-        if not votes:
-            continue
-        clusters = []
-        order = sorted(range(len(votes)), key=lambda k: (votes[k][1], votes[k][2]), reverse=True)
-        for k in order:
-            offset, certainty, is_stamp = votes[k]
-            placed = False
-            for cluster in clusters:
-                if abs(offset - cluster["anchor"]) <= FAR:
-                    cluster["conf"] += certainty
-                    if is_stamp:
-                        cluster["stamp"] = offset
-                    else:
-                        cluster["n_search"] += 1
-                    placed = True
-                    break
-            if placed:
-                continue
-            clusters.append({
-                "anchor": offset,
-                "conf": certainty,
-                "n_search": 0 if is_stamp else 1,
-                "stamp": offset if is_stamp else None,
-            })
-        winner = max(clusters, key=lambda cluster: cluster["conf"])
-        stamped = [cluster for cluster in clusters if cluster["stamp"] is not None]
-        if stamped and winner["stamp"] is None:
-            stamp_cluster = max(stamped, key=lambda cluster: cluster["conf"])
-            lone = winner["n_search"] < 2
-            barely = winner["conf"] < stamp_cluster["conf"] * STAMP_BEAT
-            if lone or barely:
-                winner = stamp_cluster
-        hat[i] = winner["stamp"] if winner["stamp"] is not None else winner["anchor"]
-        conf[i] = winner["conf"]
-    return hat, conf
 
 
 def _clock(name):
@@ -454,191 +458,6 @@ def _edge_scores(onset, wake, slope, mask_is_local, offsets):
     return out
 
 
-def _from_edge(edge, dip):
-    """Same timing as the other searches. A day whose slope and dip disagree is dropped."""
-    hat, best, margin = _choose(_window(edge, WINDOW))
-    dip_hat, dip_best, _ = _choose(_window(dip, WINDOW))
-    agrees = (np.isfinite(hat) & np.isfinite(dip_hat) & np.isfinite(dip_best)
-              & (np.abs(hat - dip_hat) <= EDGE_AGREE) & (dip_best > 0))
-    hat = np.where(agrees, hat, np.nan)
-    keep = (best >= EDGE_CONTRAST) & (margin >= EDGE_MARGIN)
-    hat = np.where(keep, hat, np.nan)
-    margin = np.where(keep, margin, np.nan)
-    hat = _persist(hat, best, margin, EDGE_SHORT_CONTRAST, EDGE_SHORT_MARGIN)
-    held = _hold(_hour(_window(edge, WIDE, "trail")), HOLD)
-    onset = _hour(_window(edge, ANCHOR, "trail"))
-    hat = _settle(hat, _anchor(held, onset, LOOKBACK))
-    margin = np.where(np.isfinite(hat), margin, np.nan)
-    return hat, margin
-
-
-def _from_scores(daily, min_contrast, min_margin, short_contrast, short_margin):
-    """Turn a score grid into one offset per day. The timing uses past days only."""
-    hat, best, margin = _choose(_window(daily, WINDOW))
-    keep = (best >= min_contrast) & (margin >= min_margin)
-    hat = hat.copy()
-    margin = margin.copy()
-    hat[~keep] = np.nan
-    margin[~keep] = np.nan
-    hat = _persist(hat, best, margin, short_contrast, short_margin)
-    held = _hold(_hour(_window(daily, WIDE, "trail")), HOLD)
-    onset = _hour(_window(daily, ANCHOR, "trail"))
-    hat = _settle(hat, _anchor(held, onset, LOOKBACK))
-    margin = np.where(np.isfinite(hat), margin, np.nan)
-    return hat, margin
-
-
-def _choose(scored):
-    """Best hour, then the best 15-minute step within an hour of it."""
-    hat = np.full(scored.shape[1], np.nan)
-    best = np.full(scored.shape[1], np.nan)
-    margin = np.full(scored.shape[1], np.nan)
-    hours = (OFFSETS % COARSE) == 0
-    for i in range(scored.shape[1]):
-        column = scored[:, i]
-        if not np.isfinite(column[hours]).any():
-            continue
-        hour = int(np.nanargmax(np.where(hours, column, -np.inf)))
-        near = np.abs(OFFSETS - OFFSETS[hour]) <= REFINE
-        j = int(np.nanargmax(np.where(near, column, -np.inf)))
-        far = np.abs(OFFSETS - OFFSETS[j]) >= FAR
-        rival = np.nanmax(column[far]) if np.isfinite(column[far]).any() else -np.inf
-        hat[i] = OFFSETS[j]
-        best[i] = column[j]
-        margin[i] = column[j] - rival
-    return hat, best, margin
-
-
-def _persist(hat, best, margin, short_contrast=SHORT_CONTRAST, short_margin=SHORT_MARGIN):
-    """Keep a zone when it lasts, or when a short stay is unusually clear."""
-    out = np.full(len(hat), np.nan)
-    i = 0
-    n = len(hat)
-    while i < n:
-        if not np.isfinite(hat[i]):
-            i += 1
-            continue
-        j = i + 1
-        while j < n and np.isfinite(hat[j]) and abs(hat[j] - np.median(hat[i:j])) <= STAY_TOL:
-            j += 1
-        clear = (np.nanmedian(best[i:j]) >= short_contrast
-                 and np.nanmedian(margin[i:j]) >= short_margin)
-        if (j - i) >= MIN_STAY or clear:
-            snapped = OFFSETS[int(np.argmin(np.abs(OFFSETS - np.median(hat[i:j]))))]
-            out[i:j] = snapped
-        i = j
-    return out
-
-
-def _day_vote(scored):
-    """Best whole hour of each day, and its margin over hours an hour or more away."""
-    vote = np.full(scored.shape[1], np.nan)
-    margin = np.full(scored.shape[1], np.nan)
-    hours = (OFFSETS % COARSE) == 0
-    for i in range(scored.shape[1]):
-        column = scored[:, i]
-        if not np.isfinite(column[hours]).any():
-            continue
-        j = int(np.nanargmax(np.where(hours, column, -np.inf)))
-        far = np.abs(OFFSETS - OFFSETS[j]) >= FAR
-        rival = np.nanmax(column[far]) if np.isfinite(column[far]).any() else -np.inf
-        vote[i] = OFFSETS[j]
-        margin[i] = column[j] - rival
-    return vote, margin
-
-
-def _backdate(hat, vote, margin, min_margin, lookback):
-    """Pull a change back through days that already vote for the new hour."""
-    out = np.array(hat, float, copy=True)
-    for i in range(1, len(hat)):
-        if not (np.isfinite(hat[i]) and np.isfinite(hat[i - 1])):
-            continue
-        if abs(hat[i] - hat[i - 1]) < FAR:
-            continue
-        new, old = hat[i], hat[i - 1]
-        start = i
-        while start > 0 and i - (start - 1) <= lookback:
-            chosen, gap, current = vote[start - 1], margin[start - 1], hat[start - 1]
-            agrees = np.isfinite(chosen) and abs(chosen - new) <= STAY_TOL
-            sure = np.isfinite(gap) and gap >= min_margin
-            still_old = np.isfinite(current) and abs(current - old) <= STAY_TOL
-            if not (agrees and sure and still_old):
-                break
-            start -= 1
-        out[start:i] = new
-    return out
-
-
-def _drop_spikes(hat, far=SPIKE):
-    """Remove a one-day jump that both neighbors disagree with."""
-    out = np.array(hat, float, copy=True)
-    for i in range(1, len(out) - 1):
-        left, mid, right = out[i - 1], out[i], out[i + 1]
-        if (np.isfinite(left) and np.isfinite(mid) and np.isfinite(right)
-                and abs(left - right) <= FAR
-                and abs(mid - left) > far and abs(mid - right) > far):
-            out[i] = left
-    return out
-
-
-def _hour(scored):
-    """Best whole hour of each day. Minutes, NaN where the day has no score."""
-    out = np.full(scored.shape[1], np.nan)
-    hours = (OFFSETS % COARSE) == 0
-    for i in range(scored.shape[1]):
-        column = scored[:, i]
-        if not np.isfinite(column[hours]).any():
-            continue
-        j = int(np.nanargmax(np.where(hours, column, -np.inf)))
-        out[i] = OFFSETS[j]
-    return out
-
-
-def _anchor(held, onset, lookback):
-    """Date a confirmed change on the day the short window first showed it."""
-    out = held.copy()
-    for i in range(1, len(held)):
-        if not (np.isfinite(held[i]) and np.isfinite(held[i - 1])) or held[i] == held[i - 1]:
-            continue
-        new = held[i]
-        start = i
-        while (start > 0 and i - (start - 1) <= lookback
-               and np.isfinite(onset[start - 1]) and onset[start - 1] == new):
-            start -= 1
-        out[start:i] = new
-    return out
-
-
-def _settle(hat, held):
-    """Snap a nearby call onto the confirmed hour. Blank days stay blank."""
-    out = hat.copy()
-    use = np.isfinite(out) & np.isfinite(held) & (np.abs(out - held) <= FAR)
-    out[use] = held[use]
-    return out
-
-
-def _hold(hour, hold):
-    """Stay on an hour until another hour has been the winner for ``hold`` days."""
-    out = np.full(len(hour), np.nan)
-    current = pending = np.nan
-    run = 0
-    for i, value in enumerate(hour):
-        if not np.isfinite(value):
-            out[i] = current
-            pending, run = np.nan, 0
-            continue
-        if not np.isfinite(current) or value == current:
-            current, pending, run = value, np.nan, 0
-        elif value == pending:
-            run += 1
-            if run >= hold:
-                current, pending, run = value, np.nan, 0
-        else:
-            pending, run = value, 1
-        out[i] = current
-    return out
-
-
 def _separation(mask, rate, mask_is_local, offsets, min_minutes, zero_missing, higher_on_mask):
     """Per day and offset, on the local grid.
 
@@ -708,5 +527,3 @@ def _window(scored, width, side="center"):
         ok = seen > 0
         out[ok, i] = summed[ok] / seen[ok]
     return out
-
-

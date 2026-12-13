@@ -341,7 +341,7 @@ def _render_minutes(ex, sel, idate):
 
 
 def _impute_tz(ex, idate, tz, tz_src):
-    """Fill missing daily offsets on Fitbit and Samsung Health. Timestamps stay unless the searches are much surer."""
+    """Fill missing daily offsets on Fitbit and Samsung Health. Stamped days keep their stamp."""
     if getattr(ex, "platform", None) not in ("fitbit", "samsunghealth"):
         return
     sel = _tz_source(ex)
