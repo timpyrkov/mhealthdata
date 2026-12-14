@@ -13,12 +13,21 @@ Without -n the common algorithm runs on the "steps" array (walking + running). W
 the NHANES-specific walking pass runs on that step-count array (walking only), e.g. steps
 or scsslsteps. Activity counts / MIMS are not supported (their walking peak is not a cadence).
 
+--impute-run fills a missing running cadence as 1.4 x walking. --impute-walk fills a missing
+walking cadence with the adult (20+) average: for the given sex, corrected for height when known;
+without sex the population average (sex / height from npz metadata "sex" / "height_cm",
+--sex / --height, or --userdata csv). It also turns on --impute-run. Columns WalkImputed /
+RunImputed say which values are imputed (1) or detected (0).
+
 Examples:
     python find_my_cadence.py -i person.npz -s
     python find_my_cadence.py -i nhanes_wrist_steps_full.npz -n scsslsteps -o nhanes_scssl.csv
     python find_my_cadence.py -i /path/to/dailynpz -o cadence.csv --impute-run
+    python find_my_cadence.py -i person.npz --impute-walk --sex female --height 165
+    python find_my_cadence.py -i /path/to/dailynpz --impute-walk --userdata users.csv
 """
 import argparse
+import json
 import os
 import sys
 from glob import glob
@@ -40,7 +49,15 @@ RUN_Z = 6.0  # min running peak prominence, Poisson-noise sigmas
 NHANES_WALK_CFG = dict(window="hann", width=31, model="exp", fit_range=(80, 250))
 NHANES_WALK_Z = 4.0
 NHANES_EXCLUDE_STATUS = (0, 3)  # NHANES status: 0 Missing, 1 Wake, 2 Sleep, 3 Non-wear, 4 Unknown
+# Imputation. Running (--impute-run): RUN_IMPUTE_RATIO x walking when no running peak is found.
+# Walking (--impute-walk): the average of adults (20+) with a detected peak in 4,590 Fitbit users.
+# Sex and height known: sex average corrected for height; sex only: sex average; sex unknown:
+# population average (sexes weighted equally). Residual SD about 7.4-8 steps/min.
 RUN_IMPUTE_RATIO = 1.4
+WALK_IMPUTE_MEAN = 112.5
+WALK_IMPUTE_SEX = {"female": (114.7, 164.5), "male": (110.3, 178.1)}  # mean cadence, mean height (cm)
+WALK_IMPUTE_HEIGHT = -0.272  # steps/min per cm of height, within sex
+HEIGHT_RANGE = (120, 230)  # cm; heights outside are not used
 # Bucketed data (e.g. Samsung: 10-min step totals spread evenly over the minutes) is detected
 # automatically; its histogram is counted in buckets (divided by the bucket length) so that the
 # Poisson-noise thresholds stay valid, and passes tuned on simulated 10-min buckets are used.
@@ -196,39 +213,81 @@ def cadences(hist, nhanes=False, bucket=1):
     return out
 
 
-def find_cadences(hist, nhanes=False, impute_run=False, bucket=1):
-    """DataFrame with integer Walking / Running (empty if not found) and Imputed (if impute_run:
-    1 = running imputed as RUN_IMPUTE_RATIO x walking, 0 = detected, empty = no walking)."""
+# ---------------------------------------------------------------- results and imputation
+
+def normalize_sex(sex):
+    """"male" / "female" from common spellings (male, m, man, female, f, woman), else None."""
+    if sex is None or (not isinstance(sex, str) and pd.isna(sex)):
+        return None
+    return {"m": "male", "male": "male", "man": "male", "f": "female", "female": "female", "woman": "female"}.get(
+        str(sex).strip().lower())
+
+
+def valid_height(height):
+    """Height in cm as a float, or None if missing or outside HEIGHT_RANGE."""
+    if height is None or pd.isna(height):
+        return None
+    height = float(height)
+    return height if HEIGHT_RANGE[0] <= height <= HEIGHT_RANGE[1] else None
+
+
+def walk_reference(sex=None, height=None):
+    """Imputed walking cadence (steps/min): the adult average for this sex, corrected for height (cm)
+    when valid; without sex the population average (height is then not used)."""
+    sex = normalize_sex(sex)
+    if sex is None:
+        return WALK_IMPUTE_MEAN
+    mean, ref = WALK_IMPUTE_SEX[sex]
+    height = valid_height(height)
+    return mean if height is None else mean + WALK_IMPUTE_HEIGHT * (height - ref)
+
+
+def find_cadences(hist, nhanes=False, impute_run=False, bucket=1, impute_walk=False, sex=None, height=None):
+    """DataFrame with integer Walking / Running (empty if not found) and, when anything is imputed,
+    WalkImputed / RunImputed (1 = imputed, 0 = detected, empty = not found).
+    impute_walk: a missing walking cadence is set by walk_reference (sex, height: per-person
+    sequences or None); it also turns on impute_run. impute_run: a missing running cadence is set to
+    RUN_IMPUTE_RATIO x walking."""
     c = cadences(hist, nhanes, bucket)
     walk, run = c[:, 0], c[:, 1]
-    out = pd.DataFrame(dict(Walking=pd.array(walk, dtype="Int64")))
+    impute_run = impute_run or impute_walk
+    walk_imp = np.zeros(len(walk), bool)
+    if impute_walk:
+        sex = [None] * len(walk) if sex is None else list(sex)
+        height = [None] * len(walk) if height is None else list(height)
+        walk_imp = ~np.isfinite(walk)
+        for i in np.flatnonzero(walk_imp):
+            walk[i] = np.round(walk_reference(sex[i], height[i]))
+    run_imp = np.zeros(len(run), bool)
     if impute_run:
-        imputed = np.isfinite(walk) & ~np.isfinite(run)
-        run = np.where(imputed, np.round(RUN_IMPUTE_RATIO * walk), run)
-        out["Running"] = pd.array(run, dtype="Int64")
-        out["Imputed"] = pd.array(np.where(np.isfinite(walk), imputed.astype(float), np.nan), dtype="Int64")
-    else:
-        out["Running"] = pd.array(run, dtype="Int64")
+        run_imp = np.isfinite(walk) & ~np.isfinite(run)
+        run = np.where(run_imp, np.round(RUN_IMPUTE_RATIO * walk), run)
+    out = pd.DataFrame(dict(Walking=pd.array(walk, dtype="Int64"), Running=pd.array(run, dtype="Int64")))
+    if impute_run:
+        for name, value, flag in (("WalkImputed", walk, walk_imp), ("RunImputed", run, run_imp)):
+            out[name] = pd.array(np.where(np.isfinite(value), flag.astype(float), np.nan), dtype="Int64")
     return out
 
 
-def find_my_cadence(steps, mask=None, nhanes=False, impute_run=False):
+def find_my_cadence(steps, mask=None, nhanes=False, impute_run=False, impute_walk=False, sex=None, height=None):
     """Walking / running cadence of one person from minute step counts (any shape, e.g.
-    (days, 1440)). Returns a dict with Walking, Running (int or None), Imputed if impute_run, and
-    Bucket (detected bucket length in minutes, 1 = minute-level data)."""
+    (days, 1440)). Returns a dict with Walking, Running (int or None), WalkImputed / RunImputed
+    (1 / 0 / None) when imputing, and Bucket (detected bucket length in minutes, 1 = minute-level
+    data). impute_walk (which turns on impute_run) uses sex ("male" / "female") and height (cm)."""
     if not is_step_counts(steps):
         raise ValueError("steps must be integer step counts within 0-255 per minute")
     b = bucket_size(steps)
-    row = find_cadences(steps_histogram(steps, mask), nhanes, impute_run, b).iloc[0]
+    row = find_cadences(steps_histogram(steps, mask), nhanes, impute_run, b, impute_walk, [sex], [height]).iloc[0]
     return {k: None if pd.isna(v) else int(v) for k, v in row.items()} | {"Bucket": b}
 
 
 # ---------------------------------------------------------------- input / output
 
 def read_npz(path, key="steps"):
-    """(uids, hist, multi, buckets) with hist of shape (n_persons, NBINS) and the detected
-    bucket length per person; None if key is missing, False if the array is not integer step
-    counts within 0-255."""
+    """(uids, hist, multi, buckets, sexes, heights) with hist of shape (n_persons, NBINS), the
+    detected bucket length per person, and sex / height (cm) from the npz metadata of a
+    single-person file (None if not given); None if key is missing, False if the array is not
+    integer step counts within 0-255."""
     with np.load(path) as d:
         if key not in d.files:
             return None
@@ -238,9 +297,33 @@ def read_npz(path, key="steps"):
         if "userid" in d.files:
             mask = ~np.isin(d["status"], NHANES_EXCLUDE_STATUS) if "status" in d.files else None
             buckets = np.array([bucket_size(row) for row in x])
-            return d["userid"].astype(str), rowwise_histogram(x, mask), True, buckets
+            n = len(x)
+            return d["userid"].astype(str), rowwise_histogram(x, mask), True, buckets, [None] * n, [None] * n
         uid = os.path.splitext(os.path.basename(path))[0]
-        return np.array([uid]), steps_histogram(x)[None], False, np.array([bucket_size(x)])
+        try:
+            meta = json.loads(str(d["metadata"])) if "metadata" in d.files else {}
+        except ValueError:
+            meta = {}
+        return (np.array([uid]), steps_histogram(x)[None], False, np.array([bucket_size(x)]),
+                [meta.get("sex")], [meta.get("height_cm")])
+
+
+def read_userdata(path):
+    """{uid: (sex, height)} from a csv with a UID column and optional sex / gender (spellings as in
+    normalize_sex) and height (cm) columns; the separator is detected."""
+    u = pd.read_csv(path, sep=None, engine="python", dtype=str)
+    cols = {c.lower().strip(): c for c in u.columns}
+    uid = next((cols[c] for c in ("uid", "userid", "seqn", "id") if c in cols), None)
+    if uid is None:
+        sys.exit(f"Warning: no UID column in {path}. Exiting.")
+    sex_col = next((cols[c] for c in ("sex", "gender") if c in cols), None)
+    h_col = next((cols[c] for c in cols if c.startswith("height")), None)
+    out = {}
+    for _, r in u.iterrows():
+        sex = normalize_sex(r[sex_col]) if sex_col else None
+        height = pd.to_numeric(r[h_col], errors="coerce") if h_col else None
+        out[str(r[uid]).strip()] = (sex, None if height is None or pd.isna(height) else float(height))
+    return out
 
 
 def bucket_note(bucket):
@@ -248,17 +331,32 @@ def bucket_note(bucket):
             f"below minute-level cadence.") if bucket > 1 else ""
 
 
-def is_imputed(row):
-    value = row.get("Imputed", 0)
+def is_imputed(row, column):
+    """True if row[column] (WalkImputed / RunImputed) is 1."""
+    value = row.get(column, 0)
     return not pd.isna(value) and value == 1
+
+
+def imputation_basis(sex, height):
+    """Words for what an imputed walking cadence was based on."""
+    sex, valid = normalize_sex(sex), valid_height(height)
+    if sex is None:
+        return "population average (sex unknown)"
+    if valid is not None:
+        return f"{sex} average, corrected for height {valid:g} cm"
+    given = height is not None and not pd.isna(height)
+    return f"{sex} average (height {float(height):g} cm out of range, not used)" if given else f"{sex} average (height unknown)"
 
 
 def describe(row, nhanes):
     walk = "not found" if pd.isna(row.Walking) else f"{row.Walking} steps/min"
+    if is_imputed(row, "WalkImputed"):
+        walk += " (imputed: no walking peak)"
     if pd.isna(row.Running):
         run = "not searched (NHANES: walking only)" if nhanes else "not found"
     else:
-        run = f"{row.Running} steps/min" + (f" (imputed as {RUN_IMPUTE_RATIO} x walking)" if is_imputed(row) else "")
+        run = f"{row.Running} steps/min" + (f" (imputed as {RUN_IMPUTE_RATIO} x walking)"
+                                            if is_imputed(row, "RunImputed") else "")
     return walk, run
 
 
@@ -273,12 +371,13 @@ def plot(uid, hist, row, nhanes, path, bucket=1):
     fig, ax = plt.subplots(figsize=(10, 4.5))
     ax.bar(x, y, width=1.0, color="0.65", label="minutes per steps/min bin")
     offset = 0.04 * max(y.max(), 1.0)
-    imputed = is_imputed(row)
-    for value, label, color, fill in [(row.Walking, "walking", "C3", True),
-                                      (row.Running, "running (imputed)" if imputed else "running", "C0", not imputed)]:
+    walk_imputed, run_imputed = is_imputed(row, "WalkImputed"), is_imputed(row, "RunImputed")
+    for value, label, color, imputed in [(row.Walking, "walking", "C3", walk_imputed),
+                                         (row.Running, "running", "C0", run_imputed)]:
         if not pd.isna(value):
+            label += " (imputed)" if imputed else ""
             ax.plot(value, np.log1p(hist[value]) + offset, marker="*", ms=16, color=color, ls="none",
-                    mfc=color if fill else "none", label=f"{label}: {value} steps/min")
+                    mfc="none" if imputed else color, label=f"{label}: {value} steps/min")
     walk, run = describe(row, nhanes)
     ax.set_title(f"{uid}    walking: {walk}    running: {run}", fontsize=10)
     ax.set_xlim(0, NBINS)
@@ -289,7 +388,9 @@ def plot(uid, hist, row, nhanes, path, bucket=1):
     notes = []
     if pd.isna(row.Walking):
         notes.append(f"Walking cadence not found: no significant peak at {WALK_RANGE[0]}-{WALK_RANGE[1]} steps/min.")
-    elif imputed:
+    elif walk_imputed:
+        notes.append("No walking peak: walking cadence imputed as the adult average for the given sex (and height).")
+    if run_imputed:
         notes.append(f"Running peak not found: running cadence imputed as {RUN_IMPUTE_RATIO} x walking cadence.")
     elif pd.isna(row.Running) and not nhanes:
         notes.append("Running peak not found.")
@@ -313,7 +414,17 @@ def main():
     parser.add_argument("-o", "--output", default="cadence.csv",
                         help="csv output for multiple persons (default: cadence.csv)")
     parser.add_argument("--impute-run", action="store_true",
-                        help=f"impute missing running cadence as {RUN_IMPUTE_RATIO} x walking")
+                        help=f"impute missing running cadence as {RUN_IMPUTE_RATIO} x walking (column RunImputed)")
+    parser.add_argument("--impute-walk", action="store_true",
+                        help="impute missing walking cadence as the adult (20+) average: for the given sex, corrected "
+                             f"for height when known; without sex {WALK_IMPUTE_MEAN} steps/min (column WalkImputed). "
+                             "Also turns on --impute-run")
+    parser.add_argument("--sex", choices=("male", "female"), default=None,
+                        help="sex of a single person for --impute-walk (default: npz metadata, if any)")
+    parser.add_argument("--height", type=float, default=None, metavar="CM",
+                        help="height in cm of a single person for --impute-walk (default: npz metadata, if any)")
+    parser.add_argument("--userdata", default=None, metavar="CSV",
+                        help="csv with UID and optional sex / gender and height (cm) columns, for --impute-walk")
     parser.add_argument("-j", "--jobs", type=int, default=8, help="parallel readers for folders")
     args = parser.parse_args()
     if not args.output.lower().endswith(".csv"):
@@ -344,14 +455,29 @@ def main():
     uids = np.concatenate([p[0] for p in parts])
     hist = np.concatenate([p[1] for p in parts])
     buckets = np.concatenate([p[3] for p in parts])
+    sexes = [s for p in parts for s in p[4]]
+    heights = [h for p in parts for h in p[5]]
     multi = len(parts) > 1 or parts[0][2]
-    res = find_cadences(hist, nhanes, args.impute_run, buckets)
+    if args.userdata:
+        known = read_userdata(args.userdata)
+        for i, uid in enumerate(uids):
+            sex, height = known.get(str(uid), (None, None))
+            sexes[i] = sex or sexes[i]
+            heights[i] = height if height is not None else heights[i]
+    if not multi:
+        sexes[0] = args.sex or sexes[0]
+        heights[0] = args.height if args.height is not None else heights[0]
+    elif args.sex or args.height is not None:
+        print("Note: --sex / --height are only used for a single person; use --userdata for several.")
+    res = find_cadences(hist, nhanes, args.impute_run, buckets, args.impute_walk, sexes, heights)
     res.insert(0, "UID", uids)
 
     if not multi:
         row = res.iloc[0]
         walk, run = describe(row, nhanes)
         print(f"UID: {row.UID}\nWalking: {walk}\nRunning: {run}")
+        if is_imputed(row, "WalkImputed"):
+            print(f"Note: walking cadence imputed from the {imputation_basis(sexes[0], heights[0])}.")
         if buckets[0] > 1:
             print(f"Note: {bucket_note(buckets[0])}")
         if args.show is not None:
@@ -364,9 +490,13 @@ def main():
     if (buckets > 1).any():
         res["Bucket"] = buckets
     res.to_csv(args.output, index=False)
-    print(f"{len(res)} persons: walking found {res.Walking.notna().mean():.1%}, "
-          f"running found {res.Running.notna().mean():.1%}"
-          + (f" ({(res.Imputed == 1).sum()} imputed)" if args.impute_run else "") + f". Saved to {args.output}"
+    imputing = args.impute_run or args.impute_walk
+    walk_det = (res.WalkImputed == 0).fillna(False).mean() if imputing else res.Walking.notna().mean()
+    run_det = (res.RunImputed == 0).fillna(False).mean() if imputing else res.Running.notna().mean()
+    print(f"{len(res)} persons: walking detected {walk_det:.1%}"
+          + (f", imputed {(res.WalkImputed == 1).sum()}" if args.impute_walk else "")
+          + f"; running detected {run_det:.1%}"
+          + (f", imputed {(res.RunImputed == 1).sum()}" if imputing else "") + f". Saved to {args.output}"
           + (f"\nNote: {(buckets > 1).sum()} persons with bucketed steps (column Bucket, minutes); their cadence "
              f"comes from bucket averages, typically 4-13 steps/min below minute-level." if (buckets > 1).any() else ""))
 

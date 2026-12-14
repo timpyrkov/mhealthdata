@@ -45,7 +45,9 @@ All days of a person are pooled into one histogram. ``N[k]`` is the number of mi
 
 4. **Bucketed data** (detected automatically for each person, see :ref:`cadence-bucketed`): the histogram is counted in buckets instead of minutes, and settings tuned for buckets are used.
 
-5. **Optional imputation** (``--impute-run``): if walking is found but running is not, running is set to ``round(1.4 × walking)`` and marked ``Imputed = 1``.
+5. **Optional running imputation** (``--impute-run``): if walking is known but running is not, running is set to ``round(1.4 × walking)`` and marked ``RunImputed = 1``.
+
+6. **Optional walking imputation** (``--impute-walk``): if no walking peak is found, walking is set to the adult average and marked ``WalkImputed = 1`` (see :ref:`cadence-impute-walk`). This option also turns on running imputation, so running is then imputed from the imputed walking cadence.
 
 All cadences are integers (1 steps/min histogram bins).
 
@@ -190,12 +192,49 @@ Detection rates with the current settings (persons with any steps):
 - **Fixed walking window.** A cadence outside 80–140 steps/min cannot be reported.
 
 
+.. _cadence-impute-walk:
+
+Imputed walking cadence
+-----------------------
+
+Walking cadence is the step rate of a continuous, dedicated walk. A person who walks little still has one; their histogram just rarely reaches it, which shows how little they walk. So when no walking peak is found, ``--impute-walk`` does not read a value off the person's own histogram. It uses the average of adults with a detected peak, from what is known about the person:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 45 12 13
+
+   * - Known
+     - Imputed walking cadence (steps/min)
+     - Residual SD
+     - Within 10
+   * - sex and height
+     - sex average − 0.272 × (height − 164.5 cm for women, 178.1 cm for men)
+     - 7.40
+     - 85%
+   * - sex only
+     - female 114.7, male 110.3
+     - 7.65
+     - 83%
+   * - sex unknown (height is then not used)
+     - 112.5 (population average, both sexes weighted equally)
+     - 7.95
+     - 81%
+
+- **Running:** ``--impute-walk`` also turns on ``--impute-run``, so an imputed walking cadence gets running = round(1.4 × walking) as well. ``WalkImputed`` and ``RunImputed`` mark each imputed value.
+- **Source:** 4,590 Fitbit users aged 20 and over with a detected walking peak. The residual SD and the share within 10 steps/min describe how far a person's real cadence typically lies from the imputed value.
+- **Sex and height:** women walk about 4 steps/min faster than men; within each sex, cadence falls by about 2.7 steps/min per 10 cm of height. The same pattern (women 2–6 steps/min faster, 1–3 steps/min less per 10 cm) holds in NHANES on the hip and on seven wrist step algorithms. Age is not used: adult cadence is flat with age on every device.
+- **Device level:** the averages are for Fitbit. NHANES step counts sit lower (hip about 107, wrist algorithms 100–105 steps/min), so imputed values on other devices may be a few steps/min high. NHANES devices also show a weaker height effect (about 1.0–1.5 steps/min per 10 cm, against 2.7 for Fitbit); the difference stays well inside the residual SD.
+- **Where sex and height come from:** the npz metadata (``sex``, ``height_cm``, written by the mhealthdata parsers), ``--sex`` / ``--height`` for a single file, or ``--userdata`` with a csv of ``UID`` plus ``sex`` (or ``gender``: male / female / m / f) and ``height`` columns. Heights outside 120–230 cm are ignored.
+- **Not used:** the shape of the histogram. Its log-log slopes explain at most 7% of the variance in detected walking cadence.
+
+
 Command line
 ------------
 
 ::
 
-	python scripts/find_my_cadence.py -i INPUT [-n ARRAY] [-s [PNG]] [-o CSV] [--impute-run] [-j JOBS]
+	python scripts/find_my_cadence.py -i INPUT [-n ARRAY] [-s [PNG]] [-o CSV] [--impute-run]
+	                                  [--impute-walk] [--sex {male,female}] [--height CM] [--userdata CSV] [-j JOBS]
 
 .. list-table::
    :header-rows: 1
@@ -212,7 +251,13 @@ Command line
    * - ``-o, --output CSV``
      - multiple persons only: output CSV (default ``cadence.csv``, must end in ``.csv``)
    * - ``--impute-run``
-     - impute a missing running cadence as round(1.4 × walking), adds column ``Imputed``
+     - impute a missing running cadence as round(1.4 × walking); adds columns ``WalkImputed`` and ``RunImputed``
+   * - ``--impute-walk``
+     - impute a missing walking cadence as the adult average for the given sex (and height), see :ref:`cadence-impute-walk`; also turns on ``--impute-run``
+   * - ``--sex``, ``--height CM``
+     - single-person file only: sex and height for ``--impute-walk`` (default: npz metadata, if any)
+   * - ``--userdata CSV``
+     - csv with ``UID`` and optional ``sex`` / ``gender`` and ``height`` columns, for ``--impute-walk``
    * - ``-j, --jobs``
      - parallel readers for folders (default 8)
 
@@ -230,12 +275,24 @@ Command line
 - **The plot:** the raw log(N + 1) histogram (bin 0, minutes without steps, is left empty), with a red star above the walking bin and a blue star above the running bin. An imputed run gets a hollow star.
 - **Problems are stated in words.** For example: "Walking cadence not found: no significant peak at 80-140 steps/min", "Running peak not found", or "running cadence imputed as 1.4 x walking cadence". They appear on screen and as a red caption under the plot.
 
+**Single-person file with imputation**
+
+::
+
+	$ python scripts/find_my_cadence.py -i FBBT-0000-0469.npz --impute-walk --sex female --height 165
+	UID: FBBT-0000-0469
+	Walking: 115 steps/min (imputed: no walking peak)
+	Running: 161 steps/min (imputed as 1.4 x walking)
+	Note: walking cadence imputed from the female average, corrected for height 165 cm.
+
+Imputed cadences are drawn as hollow stars in the plot.
+
 **2. Multi-person file (NHANES) to CSV**
 
 ::
 
 	$ python scripts/find_my_cadence.py -i nhanes_wrist_steps_full.npz -n scsslsteps -o nhanes_scssl.csv
-	19931 persons: walking found 46.9%, running found 0.0%. Saved to nhanes_scssl.csv
+	19931 persons: walking detected 46.9%; running detected 0.0%. Saved to nhanes_scssl.csv
 
 ::
 
@@ -247,20 +304,20 @@ Command line
 
 ::
 
-	$ python scripts/find_my_cadence.py -i /path/to/dailynpz -o cadence.csv --impute-run
-	2240 persons: walking found 73.5%, running found 73.5% (1284 imputed). Saved to cadence.csv
+	$ python scripts/find_my_cadence.py -i /path/to/dailynpz -o cadence.csv --impute-walk
+	2240 persons: walking detected 73.5%, imputed 593; running detected 16.2%, imputed 1877. Saved to cadence.csv
 	Note: 93 persons with bucketed steps (column Bucket, minutes); their cadence comes from bucket averages, typically 4-13 steps/min below minute-level.
 
 ::
 
-	UID,Walking,Running,Imputed,Bucket
-	A06L7KF,,,,1
-	A0822M0,103,144,1,1
+	UID,Walking,Running,WalkImputed,RunImputed,Bucket
+	A06L7KF,112,157,1,1,1
+	A0822M0,103,144,0,1,1
 
 **CSV columns:**
 
 - ``UID``, ``Walking``, ``Running``: integers in steps/min, empty if not found.
-- ``Imputed`` (only with ``--impute-run``): 1 = running imputed, 0 = running detected, empty = no walking.
+- ``WalkImputed``, ``RunImputed`` (only with ``--impute-walk`` or ``--impute-run``): 1 = imputed, 0 = detected, empty = no value (e.g. no walking cadence with ``--impute-run`` alone, so nothing to scale running from).
 - ``Bucket`` (only if any person has bucketed steps): bucket length in minutes, 1 = minute-level.
 
 **Bucketed single-person file (Samsung Health)**
@@ -285,7 +342,9 @@ Run Python from the ``scripts/`` folder (or put it on ``sys.path``) to import th
 
 	steps = np.load("FBBT-0000-0016.npz")["steps"]          # (days, 1440), integers 0-255
 	find_my_cadence(steps)                                    # {'Walking': 112, 'Running': 143, 'Bucket': 1}
-	find_my_cadence(steps, impute_run=True)                   # adds 'Imputed': 0 or 1
+	find_my_cadence(steps, impute_run=True)                   # adds 'WalkImputed', 'RunImputed': 0, 1 or None
+	find_my_cadence(steps, impute_walk=True, sex="female", height=165)   # walking and running imputed if missing
+	walk_reference("male", 180)                               # imputed walking cadence: 109.8
 
 	d = np.load("nhanes_wrist_steps_full.npz")                # one row per person
 	mask = ~np.isin(d["status"], (0, 3))
