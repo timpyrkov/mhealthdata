@@ -166,7 +166,7 @@ def main(argv=None):
     print(f"Duration:    {hmin(r['Duration'])} (SD {r['DurationStd']:.0f} min)")
     if clock == "UTC":
         print("Note: the sleep track is on UTC in this file, so the times are UTC. "
-              "Use localize_my_data.py (or parse with -l) for local times.")
+              "Use align_to_local_clock.py (or parse with -l) for local times.")
     return r
 
 

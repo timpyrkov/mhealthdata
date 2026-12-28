@@ -1,6 +1,44 @@
 """
 Infer local-minus-UTC by lining up steps, sleep, and heart rate.
 
+By default (``method="episodes"``) every sleep episode is moved on its own.
+Sleep runs separated by up to 4 hours are one episode; episodes of 3 hours
+or more are used, each on the day it ends. For every candidate offset the
+episode gets a penalty, lower being a better match:
+
+- steps (when steps are on the other clock from sleep): the share of minutes
+  with steps inside the moved episode minus the share in the 6 hours before
+  and after it, times 8, counting only minutes known to be worn (steps or a
+  heart-rate sample; on days without heart rate every minute counts), so a
+  device on the charger is not mistaken for quiet; minus 0.5 times the share
+  of the hour before onset with steps, which anchors sleep to the start of a
+  quiet stretch when the wake end is blurred (charging after waking);
+- heart rate (when heart rate is on the other clock from sleep; Fitbit type),
+  cleaned in memory: 0.1 per bpm of mean heart rate inside above the sleep
+  level (0.70 of the median heart rate while walking; a minute without a
+  sample counts as 0.85, awake at rest, so a gap never looks like sleep),
+  0.2 per bpm of heart-rate spread inside above 5 bpm (minutes without
+  samples add nothing), and minus 0.01 per bpm of fall at onset and rise
+  after waking.
+
+The cost of an offset for an episode is its penalty above the episode's
+best, capped at 4; a day's cost is the sum over its episodes. An episode
+with no data near it is flat and left out. Steps against heart rate (Samsung
+type) fills only days that no episode speaks for.
+
+A path with a cheap switch (1) proposes the changes of offset. Each run of
+days on one offset is then kept only when it is confident against its
+neighbouring offset: it wins by 4 in total, on at least 80% of its days, with
+at least 3 days of evidence that fill at least half of the calendar days it
+spans. Otherwise the weakest run joins its neighbour and the check repeats.
+Short trips that are consistent survive; one-off jitter and scattered odd
+days do not. On a day off the record's main offset, the confidence is its
+win over that offset. The weights were tuned on a Fitbit and a Samsung Health
+record with known locations, and checked against false shifts on 415 Fitbit
+records that are already on one clock.
+
+``method="days"`` keeps the earlier day scores, described next.
+
 One track must be on local time and the other on UTC. The candidate offsets
 run from UTC−12 to UTC+14 in 15-minute steps (India and Nepal fall on that
 grid). For every day and every candidate offset, the UTC track is read at
@@ -65,6 +103,8 @@ ahead of UTC.
 
 import numpy as np
 
+from mhealthdata.utils import clean_bpm
+
 OFFSETS = np.arange(-12 * 60, 14 * 60 + 1, 15)   # minutes, local − UTC
 WINDOW = 3          # days, centered mean of the day scores
 FAR = 60            # minutes: another zone
@@ -88,11 +128,109 @@ DIP_SCALE = 3.0         # bpm, overnight dip
 COST_CAP = 2.0          # most one search can cost on one day
 HR_WEIGHT = 0.25        # sleep against heart rate, next to another search: fills days, does not steer
 SWITCH = 4.0            # cost of one change of offset
+TRIP_SWITCH = 1.0       # >0: propose changes with this cheaper switch, then keep only confident runs
+TRIP_MARGIN = 4.0       # total cost a run must win by over its neighbouring offset
+TRIP_AGREE = 0.8        # share of a run's days that must favour it
+TRIP_DAYS = 3           # days with evidence a run needs
+TRIP_DENSITY = 0.5      # share of a run's calendar days that must carry evidence
 TIE = 1e-3              # per hour from the dominant offset, per day with evidence
 # Offsets off the whole hour that zones actually use (minutes), with their DST variants.
 QUARTER_ZONES = (-570, -210, -150, 210, 270, 330, 345, 390, 525, 570, 630, 765, 825)
 # tz_src codes that are an observation, not another alignment: record, tag, gps, export, file.
 STAMP_SRC = (1, 2, 3, 4, 6)
+# Share of days whose best offset between two tracks is within an hour of zero,
+# needed to call the two tracks one clock (steps and heart rate also pass when
+# zero is their most common offset).
+ALIGNED_SHARE = 0.9
+# Clocks of the three layouts: sleep apart (Fitbit type), steps apart (Samsung type),
+# and every track on one clock (Apple Health and Google type: nothing to align).
+FITBIT_CLOCKS = {"steps": "UTC", "sleep": "Local", "bpm": "UTC"}
+SAMSUNG_CLOCKS = {"steps": "Local", "sleep": "UTC", "bpm": "UTC"}
+ONE_CLOCK = {"steps": "UTC", "sleep": "UTC", "bpm": "UTC"}
+
+
+def _near_zero(offset, share):
+    """(aligned, share of days with an offset within an hour of zero). No days: (True, NaN)."""
+    known = np.isfinite(offset)
+    if not known.any():
+        return True, float("nan")
+    near = float(np.mean(np.abs(offset[known]) < FAR))
+    return near >= share, near
+
+
+def steps_bpm_aligned(steps, bpm, share=ALIGNED_SHARE):
+    """Whether steps and heart rate are on one clock, and the share of days that say so.
+
+    The steps-vs-heart-rate path is found as if they were on different clocks.
+    They are on one clock when it stays within an hour of zero on at least
+    ``share`` of the days with both tracks, or when zero is still its most
+    common offset. Only a stable offset away from zero means a clock of its
+    own: sparse heart rate (Apple Watch in the background) gives scattered far
+    offsets on some days, not a steady one. A user who lives on UTC+0 most of
+    the year therefore looks aligned, and then loses at most the summer hour.
+    Without days that have both tracks the answer is True with a NaN share.
+
+    Parameters
+    ----------
+    steps, bpm : ndarray
+        Minute grids, shape (N, 1440).
+    share : float
+        Least share of days near zero for "aligned".
+
+    Returns
+    -------
+    tuple
+        (aligned, share of days with an offset within an hour of zero).
+    """
+    offset = tz_fix_steps_vs_bpm(steps, bpm, "Local")
+    aligned, near = _near_zero(offset, share)
+    if not aligned:
+        values, counts = np.unique(offset[np.isfinite(offset)], return_counts=True)
+        aligned = abs(values[np.argmax(counts)]) < FAR
+    return aligned, near
+
+
+def steps_sleep_aligned(steps, sleep, share=ALIGNED_SHARE):
+    """Whether steps and sleep are on one clock, and the share of days that say so.
+
+    Same rule as ``steps_bpm_aligned``, on the steps-vs-sleep path.
+
+    Returns
+    -------
+    tuple
+        (aligned, share of days with an offset within an hour of zero).
+    """
+    return _near_zero(tz_fix_steps_vs_sleep(steps, sleep, "UTC"), share)
+
+
+def detect_clocks(steps=None, sleep=None, bpm=None, share=ALIGNED_SHARE):
+    """Clock of each track, from which tracks line up at offset zero.
+
+    - Steps line up with sleep, and with heart rate when there is heart rate:
+      every track is on one clock (Apple Health and Google type). Nothing can be
+      aligned, so ``tz_fix`` leaves the offset to the stamps.
+    - Steps and heart rate do not line up: the Samsung layout (steps local,
+      sleep and heart rate UTC).
+    - Otherwise, and whenever a pair is missing: the Fitbit layout (steps and
+      heart rate UTC, sleep local).
+
+    A user who lives on UTC+0 all year looks like one clock, and loses only an
+    offset of zero.
+
+    Returns
+    -------
+    dict
+        ``{"steps": ..., "sleep": ..., "bpm": ...}``, each ``"Local"`` or ``"UTC"``.
+    """
+    with_bpm = steps is not None and bpm is not None
+    bpm_aligned = steps_bpm_aligned(steps, bpm, share)[0] if with_bpm else True
+    if not bpm_aligned:
+        return dict(SAMSUNG_CLOCKS)
+    if steps is not None and sleep is not None:
+        aligned, near = steps_sleep_aligned(steps, sleep, share)
+        if aligned and np.isfinite(near):
+            return dict(ONE_CLOCK)
+    return dict(FITBIT_CLOCKS)
 
 
 def tz_fix_steps_vs_bpm(steps, bpm, steps_clock):
@@ -167,8 +305,8 @@ def tz_fix_sleep_vs_bpm(sleep, bpm, sleep_clock):
     return _path(_sleep_bpm(sleep, bpm, sleep_clock), None, len(sleep))[0]
 
 
-def tz_fix(steps=None, sleep=None, bpm=None, steps_clock=None, sleep_clock=None,
-           bpm_clock=None, tz_ref=None):
+def tz_fix(steps=None, sleep=None, bpm=None, steps_clock="Auto", sleep_clock="Auto",
+           bpm_clock="Auto", tz_ref=None, method="episodes"):
     """Minutes local − UTC, and a confidence for each day.
 
     Every pairwise search whose clocks differ adds its cost grid, and one
@@ -182,10 +320,20 @@ def tz_fix(steps=None, sleep=None, bpm=None, steps_clock=None, sleep_clock=None,
     ----------
     steps, sleep, bpm : ndarray, optional
         Minute grids, shape (N, 1440). Pass the pair whose clocks differ.
-    steps_clock, sleep_clock, bpm_clock : {"Local", "UTC"}, optional
-        Clock of each grid that was passed.
+    steps_clock, sleep_clock, bpm_clock : {"Auto", "Local", "UTC"}, optional
+        Clock of each grid that was passed. ``"Auto"`` (the default) takes the
+        layout from ``detect_clocks``: the Samsung layout when steps and heart
+        rate do not line up, one clock for every track (nothing to align, the
+        stamps alone decide) when sleep lines up with them too, and the Fitbit
+        layout otherwise.
     tz_ref : array_like, optional
         One stamped offset per day, in minutes. Empty days are NaN.
+    method : {"episodes", "days"}, default "episodes"
+        ``"episodes"``: every sleep episode of 3 hours or more is moved on its
+        own and penalised (see :func:`episode_penalties`); steps against heart
+        rate fills only the days without such an episode. ``"days"``: the
+        earlier day scores (steps against heart rate, steps against sleep,
+        sleep against heart rate) over a 3-day window.
 
     Returns
     -------
@@ -193,19 +341,69 @@ def tz_fix(steps=None, sleep=None, bpm=None, steps_clock=None, sleep_clock=None,
         Offset in minutes, and a confidence, one value per day. Unknown offsets are NaN.
     """
     n = _length(steps, sleep, bpm)
-    clocks = ("Local", "UTC")
-    parts = []
-    if (steps is not None and bpm is not None and steps_clock in clocks
-            and bpm_clock in clocks and bpm_clock != steps_clock):
-        parts += _steps_bpm(steps, bpm, steps_clock)
-    if (steps is not None and sleep is not None and steps_clock in clocks
-            and sleep_clock in clocks and sleep_clock != steps_clock):
-        parts += _steps_sleep(steps, sleep, steps_clock)
-    if (sleep is not None and bpm is not None and sleep_clock in clocks
-            and bpm_clock in clocks and sleep_clock != bpm_clock):
-        parts += _sleep_bpm(sleep, bpm, sleep_clock, HR_WEIGHT if parts else 1.0)
+    parts, costs = _evidence(steps, sleep, bpm, steps_clock, sleep_clock, bpm_clock, method)
     stamp = _as_offset(tz_ref, n) if tz_ref is not None else None
-    return _path(parts, stamp, n)
+    return _path(parts, stamp, n, costs)
+
+
+def day_costs(steps=None, sleep=None, bpm=None, steps_clock="Auto", sleep_clock="Auto",
+              bpm_clock="Auto", method="episodes"):
+    """Cost of every candidate offset on every day, as ``tz_fix`` sees it (no stamps).
+
+    Lower is better; a day's best offset costs 0 or close to it. Use it to judge a
+    stretch of days against another offset: the sum of ``cost[days, other] -
+    cost[days, chosen]`` is how much the evidence prefers ``chosen``.
+
+    Parameters
+    ----------
+    steps, sleep, bpm, steps_clock, sleep_clock, bpm_clock, method
+        As for :func:`tz_fix`.
+
+    Returns
+    -------
+    tuple of ndarray
+        (N, K) cost over ``OFFSETS``, and the days that carry evidence.
+    """
+    n = _length(steps, sleep, bpm)
+    parts, costs = _evidence(steps, sleep, bpm, steps_clock, sleep_clock, bpm_clock, method)
+    return _combine(parts, costs, n)
+
+
+def _evidence(steps, sleep, bpm, steps_clock, sleep_clock, bpm_clock, method):
+    """Day score parts and ready cost grids for the given tracks and clocks."""
+    n = _length(steps, sleep, bpm)
+    if "Auto" in (steps_clock, sleep_clock, bpm_clock):
+        auto = detect_clocks(steps, sleep, bpm)
+        steps_clock = auto["steps"] if steps_clock == "Auto" else steps_clock
+        sleep_clock = auto["sleep"] if sleep_clock == "Auto" else sleep_clock
+        bpm_clock = auto["bpm"] if bpm_clock == "Auto" else bpm_clock
+    clocks = ("Local", "UTC")
+
+    def apart(x, x_clock, y, y_clock):
+        return x is not None and y is not None and x_clock in clocks and y_clock in clocks and x_clock != y_clock
+
+    if method not in ("episodes", "days"):
+        raise ValueError(f"method must be 'episodes' or 'days', not {method!r}")
+    if method == "days":
+        parts = []
+        if apart(steps, steps_clock, bpm, bpm_clock):
+            parts += _steps_bpm(steps, bpm, steps_clock)
+        if apart(steps, steps_clock, sleep, sleep_clock):
+            parts += _steps_sleep(steps, sleep, steps_clock)
+        if apart(sleep, sleep_clock, bpm, bpm_clock):
+            parts += _sleep_bpm(sleep, bpm, sleep_clock, HR_WEIGHT if parts else 1.0)
+        return parts, []
+    costs = []
+    if apart(sleep, sleep_clock, steps, steps_clock) or apart(sleep, sleep_clock, bpm, bpm_clock):
+        penalties = episode_penalties(
+            sleep,
+            steps if apart(sleep, sleep_clock, steps, steps_clock) else None,
+            bpm if apart(sleep, sleep_clock, bpm, bpm_clock) else None,
+            sleep_clock)
+        costs.append(episode_costs(penalties, n))
+    # Steps against heart rate only fills the days that no sleep episode speaks for.
+    fill = _steps_bpm(steps, bpm, steps_clock) if apart(steps, steps_clock, bpm, bpm_clock) else []
+    return fill, costs
 
 
 def _steps_bpm(steps, bpm, steps_clock):
@@ -271,14 +469,13 @@ def _cost(grid, days, scale, weight=1.0):
     return cost, carry
 
 
-def _path(parts, stamp, n):
-    """One offset per day for the whole record, and its confidence. Unknown days are NaN."""
-    cost = np.zeros((n, len(OFFSETS)))
-    carry = np.zeros(n, bool)
-    for grid, days, scale, weight in parts:
-        part, has = _cost(grid, days, scale, weight)
-        cost += part
-        carry |= has
+def _path(parts, stamp, n, costs=()):
+    """One offset per day for the whole record, and its confidence. Unknown days are NaN.
+
+    ``parts`` are day score grids (see ``_cost``). ``costs`` are ready (cost, carry)
+    grids, such as sleep episodes; where they carry a day, ``parts`` are left out.
+    """
+    cost, carry = _combine(parts, costs, n)
     allowed = (OFFSETS % 60) == 0
     if stamp is not None and np.isfinite(stamp).any():
         seen = np.isfinite(stamp)
@@ -295,19 +492,111 @@ def _path(parts, stamp, n):
     home = allowed | np.isin(OFFSETS, QUARTER_ZONES)                 # a home zone such as +5:30
     allowed[int(np.argmin(np.where(home, cost[carry].sum(0), np.inf) + 1e-9 * np.abs(OFFSETS)))] = True
     path, total = _viterbi(cost, carry, allowed)
-    hat = np.where(carry, OFFSETS[path].astype(float), np.nan)
     chosen = total[np.arange(n), path]
     other = np.abs(OFFSETS[None, :] - OFFSETS[path][:, None]) >= FAR
     conf = np.where(other & np.isfinite(total), total, np.inf).min(1) - chosen
+    if TRIP_SWITCH > 0:
+        loose, _ = _viterbi(cost, carry, allowed, TRIP_SWITCH)
+        path = _confident_segments(loose, cost, carry)
+        conf = _run_margin(path, cost, carry, conf)
+    hat = np.where(carry, OFFSETS[path].astype(float), np.nan)
     return hat, np.where(carry, conf, np.nan)
 
 
-def _viterbi(cost, carry, allowed):
+def _confident_segments(path, cost, carry):
+    """Keep a run of days on one offset only when it is confidently better than its surroundings.
+
+    Runs come from a path with a cheap switch. For each run the alternative is
+    the neighbouring offset (the one that fits the run better when the two
+    neighbours differ). The run stays when its days beat the alternative by
+    TRIP_MARGIN in total, on at least TRIP_AGREE of its days with evidence,
+    has at least TRIP_DAYS such days, and they fill at least TRIP_DENSITY of
+    the calendar days it covers; otherwise the weakest failing run joins
+    its neighbour, and the check repeats.
+    """
+    days = np.flatnonzero(carry)
+    if len(days) < 2:
+        return path
+    seq = path[days].copy()
+    sub = cost[days]
+    while True:
+        starts, ends = _runs(seq)
+        if len(starts) < 2:
+            break
+        worst, worst_total, worst_alt = None, np.inf, None
+        for i, (a, b) in enumerate(zip(starts, ends)):
+            alts = []
+            if i > 0:
+                alts.append(seq[starts[i - 1]])
+            if i < len(starts) - 1:
+                alts.append(seq[starts[i + 1]])
+            alt = min(alts, key=lambda j: sub[a:b, j].sum())
+            ok, total = _confident(sub[a:b, alt] - sub[a:b, seq[a]], days[b - 1] - days[a] + 1)
+            if not ok and total < worst_total:
+                worst, worst_total, worst_alt = (a, b), total, alt
+        if worst is None:
+            break
+        seq[worst[0]:worst[1]] = worst_alt
+    out = path.copy()
+    out[days] = seq
+    return out
+
+
+def _runs(seq):
+    """Start and exclusive end of each run of equal values."""
+    cut = np.flatnonzero(np.diff(seq)) + 1
+    return np.concatenate([[0], cut]), np.concatenate([cut, [len(seq)]])
+
+
+def _confident(margin, span=None):
+    """(passes, total) for a run's per-day margins over an alternative offset.
+
+    ``span`` is the number of calendar days the run covers; at least TRIP_DENSITY
+    of them must carry evidence, so scattered days months apart are not a trip.
+    """
+    total = float(np.sum(margin))
+    ok = total >= TRIP_MARGIN and np.mean(margin > 0) >= TRIP_AGREE and len(margin) >= TRIP_DAYS
+    if span is not None:
+        ok = ok and len(margin) >= TRIP_DENSITY * span
+    return ok, total
+
+
+def _run_margin(path, cost, carry, conf):
+    """Confidence after the run filter: for a day off the record's main offset, its win over it."""
+    days = np.flatnonzero(carry)
+    if not len(days):
+        return conf
+    values, counts = np.unique(path[days], return_counts=True)
+    main = values[np.argmax(counts)]
+    out = conf.copy()
+    off = days[path[days] != main]
+    out[off] = cost[off, main] - cost[off, path[off]]
+    return out
+
+
+def _combine(parts, costs, n):
+    """Sum ready cost grids; day score parts fill only the days they leave empty."""
+    cost = np.zeros((n, len(OFFSETS)))
+    carry = np.zeros(n, bool)
+    for part, has in costs:
+        cost += part
+        carry |= has
+    taken = carry.copy()
+    for grid, days, scale, weight in parts:
+        part, has = _cost(grid, days, scale, weight)
+        has = has & ~taken
+        cost[has] += part[has]
+        carry |= has
+    return cost, carry
+
+
+def _viterbi(cost, carry, allowed, switch=None):
     """Cheapest path over the allowed offsets: day costs plus SWITCH per change.
 
     Returns the offset index of each day and, per day and offset, the cost of
     the cheapest path through it. Ties go to the dominant offset of the record.
     """
+    switch = SWITCH if switch is None else switch
     days, k = cost.shape
     total = np.where(allowed, cost[carry].sum(0), np.inf)
     ref = int(np.argmin(total + 1e-9 * np.abs(OFFSETS)))
@@ -319,13 +608,13 @@ def _viterbi(cost, carry, allowed):
     for d in range(1, days):
         prev = ahead[d - 1]
         j = int(np.argmin(prev))
-        stay = prev <= prev[j] + SWITCH
-        ahead[d] = step[d] + np.where(stay, prev, prev[j] + SWITCH)
+        stay = prev <= prev[j] + switch
+        ahead[d] = step[d] + np.where(stay, prev, prev[j] + switch)
         back[d] = np.where(stay, np.arange(k), j)
     behind = np.zeros((days, k))
     for d in range(days - 2, -1, -1):
         nxt = step[d + 1] + behind[d + 1]
-        behind[d] = np.minimum(nxt, nxt.min() + SWITCH)
+        behind[d] = np.minimum(nxt, nxt.min() + switch)
     path = np.empty(days, np.int32)
     path[-1] = int(np.argmin(ahead[-1]))
     for d in range(days - 1, 0, -1):
@@ -503,6 +792,232 @@ def _separation(mask, rate, mask_is_local, offsets, min_minutes, zero_missing, h
             gap[ok] = sum_off[ok] / n_off[ok] - sum_on[ok] / n_on[ok]
         out[k] = gap
     return out
+
+
+# ----------------------------------------------------------------------------
+# Sleep episodes, each moved and scored on its own
+# ----------------------------------------------------------------------------
+
+EPISODE_GAP = 240       # minutes: sleep runs separated by a break this long or shorter are one episode
+EPISODE_MIN = 180       # minutes: shorter episodes (naps, fragments) are not used
+EPISODE_CONTEXT = 360   # minutes before and after an episode that count as awake
+EPISODE_CAP = 4.0       # most one episode can cost at one offset
+WORN_ONLY = True        # steps shares count only minutes known to be worn
+ONSET_WEIGHT = 0.5      # reward per share of stepped minutes in the hour before falling asleep
+ONSET_SPAN = 60         # minutes before onset that count for ONSET_WEIGHT
+WORN_MIN = 30           # worn minutes needed inside the episode (and twice that around it)
+# Penalty weights, per episode and offset (lower penalty is a better match).
+STEPS_WEIGHT = 8.0      # share of minutes with steps: inside the episode minus the awake context
+BPM_WEIGHT = 0.1        # per bpm of mean heart rate inside the episode above the sleep level
+STD_WEIGHT = 0.2        # per bpm of heart-rate spread inside the episode above STD_FLOOR
+EDGE_WEIGHT = 0.01      # per bpm of heart-rate fall at onset plus rise after waking (a reward)
+STD_FLOOR = 5.0         # bpm: sleep spread is about 3, awake spread about 8 (1-hour windows)
+STD_WINDOW = 60         # minutes of the rolling heart-rate spread
+EDGE_SPAN = 60          # minutes compared on either side of an onset and of a wake
+EDGE_SAMPLES = 20       # heart-rate samples needed on each side of an edge
+SLEEP_LEVEL = 0.70      # sleep heart rate, as a share of the median heart rate while walking
+NEUTRAL_LEVEL = 0.85    # level assumed for minutes without a heart-rate sample (awake at rest)
+
+
+def sleep_episodes(sleep, gap=EPISODE_GAP):
+    """Sleep episodes of a minute grid, on one continuous timeline.
+
+    Every minute above 0 is sleep, awake included. Runs separated by a break
+    of at most ``gap`` minutes are one episode. Each episode belongs to the
+    day on which it ends.
+
+    Parameters
+    ----------
+    sleep : ndarray
+        Minute grid, shape (N, 1440).
+    gap : int, default 240
+        Longest break, in minutes, that stays inside one episode.
+
+    Returns
+    -------
+    tuple of ndarray
+        Start minute, exclusive end minute (both counted from the first
+        minute of the grid), and the row index of the day each episode ends on.
+    """
+    from mhealthdata.utils import find_intervals
+    grid = np.asarray(sleep)
+    minutes = grid.shape[1]
+    asleep = (grid > 0).ravel()
+    if not asleep.any():
+        empty = np.zeros(0, np.int64)
+        return empty, empty.copy(), empty.copy()
+    idx = np.asarray(find_intervals(asleep.astype(np.int8), tol=gap), np.int64)
+    # find_intervals also bridges a short break at either end of the array: undo that
+    idx[0, 0] = max(idx[0, 0], int(np.argmax(asleep)))
+    idx[-1, 1] = min(idx[-1, 1], len(asleep) - int(np.argmax(asleep[::-1])))
+    start, end = idx[:, 0], idx[:, 1]
+    return start, end, (end - 1) // minutes
+
+
+def episode_penalties(sleep, steps=None, bpm=None, sleep_clock="Local", offsets=OFFSETS):
+    """Move every sleep episode on its own and give each move a penalty. Lower is better.
+
+    The episode stays on the sleep clock. Steps and heart rate must be on the
+    other clock; they are read at the episode's minutes moved by each offset
+    (local = UTC + offset). Only episodes of at least ``EPISODE_MIN`` minutes
+    are used. The penalty adds:
+
+    - steps: share of minutes with steps inside the moved episode, minus the
+      share in the ``EPISODE_CONTEXT`` minutes before and after it, times
+      ``STEPS_WEIGHT``. The context makes it a contrast, so a person who
+      steps in bed, or a device that records sleep generously, gets no pull
+      to one side;
+    - heart rate (cleaned in memory with :func:`mhealthdata.utils.clean_bpm`):
+      the mean inside above the sleep level (0.70 of the median heart rate
+      while walking; a minute without a sample counts as 0.78, between sleep
+      and awake rest), the spread inside above 5 bpm (rolling 1-hour spread,
+      averaged), and minus the fall at onset and the rise after waking (the
+      mean of the hour outside minus the hour inside).
+
+    Parameters
+    ----------
+    sleep : ndarray
+        Minute grid, shape (N, 1440), on ``sleep_clock``.
+    steps, bpm : ndarray, optional
+        Minute grids, shape (N, 1440), on the other clock. Pass only the
+        tracks that are on the other clock.
+    sleep_clock : {"Local", "UTC"}, default "Local"
+        Clock of ``sleep``. A positive offset means local time is ahead of UTC.
+    offsets : ndarray
+        Candidate offsets, minutes.
+
+    Returns
+    -------
+    dict
+        ``start``, ``end``, ``day`` per episode (see :func:`sleep_episodes`),
+        and ``penalty``, an (E, K) array (episodes x offsets).
+    """
+    _clock(sleep_clock)
+    start, end, day = sleep_episodes(sleep)
+    keep = (end - start) >= EPISODE_MIN
+    start, end, day = start[keep], end[keep], day[keep]
+    offsets = np.asarray(offsets, np.int64)
+    move = -offsets if sleep_clock == "Local" else offsets   # other clock = sleep clock - move
+    a = start[:, None] + move[None, :]
+    b = end[:, None] + move[None, :]
+    n = np.asarray(sleep).size
+    length = (b - a).astype(np.float64)
+    penalty = np.zeros(a.shape)
+    st = None
+    if steps is not None:
+        st = np.asarray(steps, np.float64).ravel()
+        stepped = st > 0
+        known = _worn(stepped, bpm, np.asarray(sleep).shape) if WORN_ONLY else np.ones(n, bool)
+        walked, seen = _prefix(stepped & known), _prefix(known)
+        k_in = _between(seen, a, b, n)
+        k_out = _between(seen, a - EPISODE_CONTEXT, a, n) + _between(seen, b, b + EPISODE_CONTEXT, n)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            inside = _between(walked, a, b, n) / k_in
+            around = (_between(walked, a - EPISODE_CONTEXT, a, n)
+                      + _between(walked, b, b + EPISODE_CONTEXT, n)) / k_out
+        ok = (k_in >= WORN_MIN) & (k_out >= 2 * WORN_MIN)
+        penalty += STEPS_WEIGHT * np.where(ok, inside - around, 0.0)
+        if ONSET_WEIGHT > 0:
+            # anchor to the start of a quiet stretch: steps in the hour before falling asleep
+            k_pre = _between(seen, a - ONSET_SPAN, a, n)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                before = _between(walked, a - ONSET_SPAN, a, n) / k_pre
+            penalty -= ONSET_WEIGHT * np.where(k_pre >= ONSET_SPAN // 4, before, 0.0)
+    if bpm is not None:
+        raw = np.asarray(bpm, np.float64).ravel()
+        rate = clean_bpm(bpm).ravel()
+        seen = rate > 0
+        if seen.any():
+            walking = seen & (raw > 0) & (st > 0) if st is not None else np.zeros(n, bool)
+            walk = np.median(rate[walking]) if walking.sum() >= 100 else np.median(rate[seen])
+            total, count = _prefix(np.where(seen, rate, 0.0)), _prefix(seen)
+            s_in, c_in = _between(total, a, b, n), _between(count, a, b, n)
+            if NEUTRAL_LEVEL > 0:
+                mean_in = (s_in + NEUTRAL_LEVEL * walk * (length - c_in)) / length
+            else:   # samples only: a minute without a sample is unknown
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    mean_in = np.where(c_in >= WORN_MIN, s_in / c_in, SLEEP_LEVEL * walk)
+            penalty += BPM_WEIGHT * (mean_in - SLEEP_LEVEL * walk)
+            spread = _rolling_std(rate, seen, STD_WINDOW)
+            known = np.isfinite(spread)
+            k = _between(_prefix(known), a, b, n)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                mean_spread = _between(_prefix(np.where(known, spread, 0.0)), a, b, n) / k
+            mean_spread = np.where(k >= 30, mean_spread, STD_FLOOR)
+            penalty += STD_WEIGHT * (np.maximum(mean_spread, STD_FLOOR) - STD_FLOOR)
+
+            def level(x0, x1):
+                c = _between(count, x0, x1, n)
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    return np.where(c >= EDGE_SAMPLES, _between(total, x0, x1, n) / c, np.nan)
+            onset = level(a - EDGE_SPAN, a) - level(a, a + EDGE_SPAN)
+            wake = level(b, b + EDGE_SPAN) - level(b - EDGE_SPAN, b)
+            penalty -= EDGE_WEIGHT * (np.nan_to_num(onset) + np.nan_to_num(wake))
+    return {"start": start, "end": end, "day": day, "penalty": penalty}
+
+
+def episode_costs(penalties, n_days):
+    """Day x offset cost grid: each episode's penalty above its own best, capped, summed per day.
+
+    An episode whose penalty is the same at every offset says nothing and is
+    left out. Days without a counted episode carry no cost.
+
+    Parameters
+    ----------
+    penalties : dict
+        Output of :func:`episode_penalties`.
+    n_days : int
+        Rows of the minute grid.
+
+    Returns
+    -------
+    tuple of ndarray
+        (N, K) cost grid, and the days that carry a cost.
+    """
+    p = penalties["penalty"]
+    k = p.shape[1] if p.ndim == 2 else len(OFFSETS)
+    cost = np.zeros((n_days, k))
+    carry = np.zeros(n_days, bool)
+    if not len(p):
+        return cost, carry
+    rel = np.minimum(p - p.min(1, keepdims=True), EPISODE_CAP)
+    useful = rel.max(1) > 1e-9
+    np.add.at(cost, penalties["day"][useful], rel[useful])
+    carry[penalties["day"][useful]] = True
+    return cost, carry
+
+
+def _worn(stepped, bpm, shape):
+    """Minutes known to be worn: steps or a heart-rate sample. Days without any
+    heart rate count every minute (wear cannot be told there)."""
+    if bpm is None:
+        return np.ones(stepped.size, bool)
+    beat = np.asarray(bpm).reshape(shape) > 0
+    blind = ~beat.any(1)
+    return stepped | beat.ravel() | np.repeat(blind, shape[1])
+
+
+def _prefix(x):
+    """Cumulative sum with a leading zero."""
+    return np.concatenate([[0.0], np.cumsum(np.asarray(x, np.float64))])
+
+
+def _between(prefix, a, b, n):
+    """Sum over [a, b) from a prefix sum, clipped to the record."""
+    return prefix[np.clip(b, 0, n)] - prefix[np.clip(a, 0, n)]
+
+
+def _rolling_std(rate, seen, width, min_samples=20):
+    """Spread of the real samples in a centred window; NaN where there are too few."""
+    n = len(rate)
+    s, q, c = _prefix(np.where(seen, rate, 0.0)), _prefix(np.where(seen, rate * rate, 0.0)), _prefix(seen)
+    i = np.arange(n)
+    lo, hi = np.clip(i - width // 2, 0, n), np.clip(i + width // 2, 0, n)
+    count = c[hi] - c[lo]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = (s[hi] - s[lo]) / count
+        var = (q[hi] - q[lo]) / count - mean * mean
+    return np.where(count >= min_samples, np.sqrt(np.maximum(var, 0.0)), np.nan)
 
 
 def _window(scored, width, side="center"):

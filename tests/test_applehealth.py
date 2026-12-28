@@ -270,11 +270,15 @@ def test_uint16_keeps_values_above_255(tmp_path):
     assert a8["weight"][i + 1] == 255 and a16["weight"][i + 1] == 300
     loc = wd.get_device_data(localize=True, dtype="uint16")
     assert loc["steps"].dtype == np.uint16 and loc["steps"].max() == 600
+    assert loc["weight"].dtype == np.uint16 and loc["weight"].max() == 300
     run = wd.save(tmp_path / "out", dtype="uint16")
-    assert run["dtype"] == "uint16" and np.load(tmp_path / "out" / "All.npz")["steps"].dtype == np.uint16
+    saved = np.load(tmp_path / "out" / "All.npz")
+    assert run["dtype"] == "uint16" and saved["steps"].dtype == np.uint16 and saved["weight"].dtype == np.uint16
+    assert saved["weight"].max() == 300
     main(["applehealth", str(z), str(tmp_path / "cli"), "-q", "--uint16"])
     b = np.load(tmp_path / "cli" / "All.npz")
     assert b["steps"].dtype == np.uint16 and b["steps"].max() == 600 and b["sleep"].dtype == np.uint8
+    assert b["weight"].dtype == np.uint16 and b["weight"].max() == 300
     with pytest.raises(ValueError):
         wd.get_device_data(dtype="int16")
 

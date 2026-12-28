@@ -27,10 +27,10 @@ Local time
 
 ::
 
-	python scripts/localize_my_data.py -i Wearable.npz
-	python scripts/localize_my_data.py -i Wearable.npz -o Wearable_local.npz -u locations.json
+	python scripts/align_to_local_clock.py -i Wearable.npz
+	python scripts/align_to_local_clock.py -i Wearable.npz -o Wearable_local.npz -u locations.json
 
-This writes a copy with steps, sleep, and bpm on local time. Other arrays are copied as they are. With no ``-o``, the copy is the input name with ``_loc`` before the extension, so ``Wearable.npz`` becomes ``Wearable_loc.npz``. Tracks already marked Local stay where they are. UTC tracks move by the daily ``tz`` in the file. Days still unknown take the nearest observed offset. ``-u`` replaces that offset on every day the file covers. The example week is already local, so the plots below start from ``sample.npz``.
+This writes a copy with steps, sleep, and bpm on local time (see the scripts page for ``align_to_utc_clock.py`` and every key). Other arrays are copied as they are. With no ``-o``, the copy is the input name with ``_loc`` before the extension, so ``Wearable.npz`` becomes ``Wearable_loc.npz``. Tracks already marked Local stay where they are. UTC tracks move by the daily ``tz`` in the file. Days still unknown take the nearest observed offset. ``-u`` replaces that offset on every day the file covers. The example week is already local, so the plots below start from ``sample.npz``.
 
 
 Sleep intervals

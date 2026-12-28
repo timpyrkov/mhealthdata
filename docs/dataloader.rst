@@ -40,8 +40,11 @@ Time zones
 .. automodule:: mhealthdata.tz
    :members: localize, TZ_SRC
 
+.. automodule:: mhealthdata.align
+   :members: align_clock, align_file, resolve_clocks, drift_shift, PLATFORM_CLOCKS
+
 .. automodule:: mhealthdata.tz_fix
-   :members: tz_fix, tz_fix_steps_vs_bpm, tz_fix_steps_vs_sleep, tz_fix_sleep_vs_bpm
+   :members: tz_fix, tz_fix_steps_vs_bpm, tz_fix_steps_vs_sleep, tz_fix_sleep_vs_bpm, detect_clocks, steps_bpm_aligned, steps_sleep_aligned
 
 Intervals
 ---------

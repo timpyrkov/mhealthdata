@@ -186,6 +186,25 @@ def test_save_layout_and_rules(root, tmp_path):
     assert json.loads(str(f["metadata"])) == {"platform": "Fitbit", "device": "Fitbit"}
 
 
+def test_sample_npz_uint16_weight_matches_steps():
+    from mhealthdata.datasets.base import Records, sample_npz
+    t = np.datetime64("2024-03-06T08:00:00").astype("datetime64[s]").astype(np.int64)
+
+    def pack(dtype):
+        steps, weight = Records(), Records()
+        steps.add([t], [t + 60], [700])
+        weight.add([t], [t], [300.4])
+        return sample_npz({"steps": steps, "weight": weight}, "Fitbit", "Scale", dtype)[0]
+
+    d8, d16 = pack("uint8"), pack("uint16")
+    assert d8["steps"].dtype == np.uint8 and d16["steps"].dtype == np.uint16
+    assert d8["weight"].dtype == d8["steps"].dtype and d16["weight"].dtype == d16["steps"].dtype
+    i = int(np.flatnonzero(d16["steps"].sum(axis=1) > 0)[0])
+    assert d8["steps"].max() == 255 and d16["steps"].max() == 700
+    assert d8["weight"][i] == 255 and d16["weight"][i] == 300
+    assert int((d16["weight"] != 0).sum()) == 1
+
+
 def test_uint16_and_zip_input(root, tmp_path):
     with DatasetLoader(root / "COVID-19-Wearables.zip") as ds:
         assert ds.samples == ["A000001", "A000002", "AA0HAI1"]

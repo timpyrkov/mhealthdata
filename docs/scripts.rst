@@ -46,17 +46,27 @@ With no ``-w`` and no ``-d``, it writes ``<stem>.png`` in the current directory:
 Colours are fixed in the script: steps dark green, sleep violet, heart rate light red, time zone orange. Sleep stages run from purple (deep) to blue (awake).
 
 
-Local time
-----------
+Clock alignment
+---------------
 
 ::
 
-	python scripts/localize_my_data.py -i Wearable.npz
-	python scripts/localize_my_data.py -i Wearable.npz -o Wearable_local.npz -u locations.json
+	python scripts/align_to_local_clock.py -i Wearable.npz
+	python scripts/align_to_local_clock.py -i Wearable.npz -o Wearable_local.npz -u locations.json
+	python scripts/align_to_utc_clock.py -i fitbit.npz -o out/ -p Fitbit -b steps
+	python scripts/align_to_local_clock.py -i FITBIT0001.npz -o aligned/ -p Fitbit -c Local -b steps
 
-This writes a copy of one npz with steps, sleep, and bpm on local time. Other arrays are copied as they are. With no ``-o``, the copy is the input name with ``_loc`` before the extension, so ``Wearable.npz`` becomes ``Wearable_loc.npz`` in the same folder.
+``align_to_local_clock.py`` and ``align_to_utc_clock.py`` write a copy of one npz with steps, sleep, and bpm all on one clock: Local or UTC. Other arrays are copied as they are. ``-o`` is a file, or an existing folder that gets the input's name. With no ``-o``, the copy is the input name with ``_loc`` or ``_utc`` before the extension. The input is never overwritten.
 
-Tracks already marked Local stay where they are. UTC tracks are shifted by the daily ``tz`` in the file. Days still unknown take the nearest observed offset. ``-u`` replaces that offset on every day the file covers. Default: none.
+- **Input clocks.** ``--steps-clock``, ``--sleep-clock``, ``--bpm-clock`` win, then ``-c`` (all three), then ``-p`` (the platform's raw layout), then the file's metadata. ``-p`` is one of Fitbit (steps UTC, sleep Local, bpm UTC), SamsungHealth (steps Local, sleep and bpm UTC), AppleHealth and GoogleHealth (all UTC). Default: metadata only.
+- **Daily offset.** A track on the other clock moves by ``tz``: from ``-u`` on the days that file covers, then the file's own ``tz``, then ``tz_fix`` comparing the UTC and Local tracks (``tz_src`` 5). Days still unknown take the nearest known day (``tz_src`` 7). When every track shares one clock and the file has no ``tz``, only ``-u`` can say where local time is, so the file is refused.
+- **Baseline.** ``-b`` is the track that never moves. It must already be on the target clock. Default: the first of steps, bpm, sleep on that clock.
+- **Drift check.** Once all tracks share the target clock, sleep is checked against steps and heart rate. A run of days moves only when ``tz_fix`` confidently prefers a shift to none: sleep moves when the baseline is steps or bpm, steps and bpm move when it is sleep. ``--no-drift`` turns it off.
+- **Output.** Every clock in metadata becomes the target, and ``platform`` is set when known. Each track that could move gets ``<track>_shift``: int16 minutes it was moved on each day. A drift-checked track also gets ``<track>_shift_conf`` (NaN = no evidence). ``tz`` and ``tz_src`` are written when they were used.
+
+One line per file is printed, so a folder runs with ``xargs``::
+
+	find dailynpz -name '*.npz' | xargs -P 8 -I{} python scripts/align_to_local_clock.py -i {} -o aligned/ -p Fitbit -c Local -b steps
 
 
 Walking and running cadence

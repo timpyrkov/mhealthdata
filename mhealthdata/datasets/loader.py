@@ -107,7 +107,7 @@ class DatasetLoader:
         sample : str
             One of :attr:`samples`.
         dtype : {"uint8", "uint16"}, default "uint8"
-            Type of ``steps`` and ``bpm``.
+            Type of ``steps``, ``bpm``, ``rhr``, ``hrv`` and ``weight``. ``sleep`` is uint8.
 
         Returns
         -------
@@ -127,7 +127,7 @@ class DatasetLoader:
         out_dir : str
             Output folder.
         dtype : {"uint8", "uint16"}, default "uint8"
-            Type of ``steps`` and ``bpm``.
+            Type of ``steps``, ``bpm``, ``rhr``, ``hrv`` and ``weight``. ``sleep`` is uint8.
         samples : sequence of str, optional
             Only these samples (non-bulk files are then not copied).
         progress : bool, default False

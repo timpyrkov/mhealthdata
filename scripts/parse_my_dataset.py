@@ -38,7 +38,7 @@ def parser():
                    help="only these samples; non-bulk files are then not copied (default: all)")
     p.add_argument("-q", "--quiet", action="store_true", help="hide the progress bar (default: off)")
     p.add_argument("--uint16", action="store_true",
-                   help="store steps and bpm as uint16 (0-65535) instead of uint8 (0-255); sleep stays uint8 (default: off)")
+                   help="store steps, bpm, rhr, hrv and weight as uint16 (0-65535) instead of uint8 (0-255); sleep stays uint8 (default: off)")
     return p
 
 

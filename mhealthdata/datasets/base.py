@@ -466,6 +466,7 @@ class Dataset:
               "weeks, Monday to Sunday, with at least one extra day before and after the data.",
               f"- `steps` (N, 1440) {run['dtype']}: steps per minute; always present (all zeros when the sample has none).",
               f"- `bpm` (N, 1440) {run['dtype']}: mean heart rate per minute, when present.",
+              f"- `rhr`, `hrv`, `weight` (N,) {run['dtype']}: daily median, when present. Same range as `steps`.",
               "- `sleep` (N, 1440) uint8, when present: 0 none, 1 awake, 2 in bed / unknown, 3 REM, 4 restless, "
               "5 light, 6 asleep, 7 deep; where records overlap, the most detailed stage is kept.",
               "- `metadata`: JSON with `platform` and `device` only. No time-zone arrays are written.",
@@ -504,7 +505,7 @@ class Dataset:
         out_dir : str
             Output folder.
         dtype : {"uint8", "uint16"}, default "uint8"
-            Type of ``steps`` and ``bpm``.
+            Type of ``steps``, ``bpm``, ``rhr``, ``hrv`` and ``weight``. ``sleep`` is uint8.
         samples : sequence of str, optional
             Only these samples. Non-bulk files are copied only for a full run.
         progress : bool, default False

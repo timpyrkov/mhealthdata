@@ -7,6 +7,7 @@ from mhealthdata.parsers import (
 )
 from mhealthdata.tz_fix import (
     tz_fix, tz_fix_steps_vs_bpm, tz_fix_steps_vs_sleep, tz_fix_sleep_vs_bpm,
+    detect_clocks, steps_bpm_aligned, steps_sleep_aligned,
 )
 from mhealthdata.utils import fill_gaps, find_intervals
 from mhealthdata.datasets import DatasetLoader
@@ -23,6 +24,9 @@ __all__ = [
     "tz_fix_steps_vs_bpm",
     "tz_fix_steps_vs_sleep",
     "tz_fix_sleep_vs_bpm",
+    "detect_clocks",
+    "steps_bpm_aligned",
+    "steps_sleep_aligned",
     "find_intervals",
     "fill_gaps",
 ]
