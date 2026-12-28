@@ -123,7 +123,7 @@ Every platform stores time differently:
 |---|---|---|---|---|
 | Apple Health | UTC | UTC | UTC | time-zone tags on records, workout GPS routes, the export's own offset |
 | Samsung Health | Local | UTC | UTC | the offset stamped on records; days still empty are filled from steps, sleep, and heart rate |
-| Fitbit | UTC | Local | UTC | each night's local sleep lined up with UTC steps and heart rate; the same search fills days that alignment left blank |
+| Fitbit | UTC | Local | UTC | every sleep episode of 3 h or more moved over all offsets and scored against steps and heart rate; one path per record, short trips kept only when they win clearly; steps against heart rate fills the rest |
 | Google Health | UTC | UTC | UTC | offset stamped on sleep stages and exercises, then workout GPS |
 
 Older Google Health sleep sessions stamped `+00:00` keep a local clock face. Those times are shifted with a nearby stamped offset and then stored as UTC, like the stage rows.
@@ -132,6 +132,10 @@ By default the arrays keep the clock the platform used, and `tz` is -1 on days w
 With `-l` / `localize=True` every track is moved to local time: unknown days take the offset of the
 nearest day with evidence and are flagged `tz_src = 7` (guessed). `-u` / `--usetzfromfile` reads a
 time-zone file and uses its offset on every day the file covers.
+
+To put an existing npz on one clock, use `scripts/align_to_local_clock.py` or `scripts/align_to_utc_clock.py`.
+They move tracks by `tz`, or by the offset `tz_fix` finds between the UTC and Local tracks, then check sleep
+against steps and heart rate. (`scripts/localize_my_data.py` from 0.2.2 is now `align_to_local_clock.py`.)
 
 ## Data correlations
 ```python

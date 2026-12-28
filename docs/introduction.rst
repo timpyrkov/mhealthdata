@@ -121,10 +121,21 @@ Time zones
 
 - **Apple Health.** Steps, sleep, and bpm are UTC. The daily offset comes from time-zone tags on records, workout GPS, and the export's own offset.
 - **Samsung Health.** Steps are local. Sleep and bpm are UTC. The offset is stamped on the records. Days still empty are filled from steps, sleep, and heart rate.
-- **Fitbit.** Steps and bpm are UTC. Sleep is local. Each night is lined up with steps and heart rate, and that search also fills days the night alignment left blank.
+- **Fitbit.** Steps and bpm are UTC. Sleep is local. Every sleep episode of 3 hours or more is moved over every offset and scored: few steps inside it, a low and steady heart rate, a heart-rate drop at sleep onset and a rise at wake. One path of offsets is chosen for the whole record; a short trip is kept only when its days agree and win clearly. Steps against heart rate fills days without a long sleep.
 - **Google Health.** Steps, sleep, and bpm are UTC. The offset is stamped on sleep stages and exercises. Workout GPS fills days the stamp missed. Older sleep sessions stamped ``+00:00`` keep a local clock face; those times are shifted with a nearby stamp and then stored as UTC.
 
 The arrays keep that clock unless you pass ``-l`` or ``localize=True``. ``tz`` is -1 on a day with no evidence. Localizing moves every track to local time; a day that is still unknown takes the nearest observed offset and ``tz_src`` 7 (guessed). ``-u`` / ``--usetzfromfile`` replaces the offset on every day the file covers.
+
+To put an existing npz on one clock, use ``scripts/align_to_local_clock.py`` or ``scripts/align_to_utc_clock.py`` (see :doc:`scripts`). They move tracks by ``tz``, or by the offset ``tz_fix`` finds between the UTC and Local tracks, and then check sleep against steps and heart rate.
+
+
+Upgrading from 0.2.2
+--------------------
+
+- ``scripts/localize_my_data.py`` is now ``scripts/align_to_local_clock.py``. It also takes ``-p`` (platform), ``-c`` and ``--steps-clock`` / ``--sleep-clock`` / ``--bpm-clock`` (input clocks), and ``-b`` (baseline track). It now checks sleep against steps and heart rate after the move and writes ``<track>_shift`` arrays; ``--no-drift`` gives the old result.
+- ``scripts/align_to_utc_clock.py`` is new: the same keys, with every track put on UTC.
+- Fitbit and Samsung Health offsets are inferred from whole sleep episodes and chosen as one path per record, so ``tz`` can differ from 0.2.2 on some days. ``tz_fix`` takes ``"Auto"`` clocks (the default) and ``method="days"`` for the earlier day scores.
+- An extracted export folder now loads on Windows the same as the zip.
 
 
 Upgrading from 0.2.1

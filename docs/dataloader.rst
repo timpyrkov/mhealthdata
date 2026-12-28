@@ -44,10 +44,10 @@ Time zones
    :members: align_clock, align_file, resolve_clocks, drift_shift, PLATFORM_CLOCKS
 
 .. automodule:: mhealthdata.tz_fix
-   :members: tz_fix, tz_fix_steps_vs_bpm, tz_fix_steps_vs_sleep, tz_fix_sleep_vs_bpm, detect_clocks, steps_bpm_aligned, steps_sleep_aligned
+   :members: tz_fix, tz_fix_steps_vs_bpm, tz_fix_steps_vs_sleep, tz_fix_sleep_vs_bpm, detect_clocks, steps_bpm_aligned, steps_sleep_aligned, day_costs, sleep_episodes, episode_penalties, episode_costs
 
 Intervals
 ---------
 
 .. automodule:: mhealthdata.utils
-   :members: find_intervals, fill_gaps
+   :members: find_intervals, fill_gaps, clean_bpm
