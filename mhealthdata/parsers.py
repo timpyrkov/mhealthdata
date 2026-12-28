@@ -85,7 +85,7 @@ class Archive:
         """
         if self.zf is not None:
             return self.zf.read(name)
-        with open(os.path.join(self.path, name), "rb") as f:
+        with open(os.path.join(self.path, name.replace("/", os.sep)), "rb") as f:
             return f.read()
 
     def close(self):

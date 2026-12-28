@@ -169,7 +169,9 @@ def test_samsunghealth_extracted_folder_and_orphan_json(tmp_path):
 
 
 def test_archive_normalizes_windows_separators(tmp_path, monkeypatch):
-    """Archive normalizes backslash separators from os.path.relpath even when tested on POSIX."""
+    """Archive normalizes backslash separators from os.path.relpath and restores os.sep on read()."""
+    import os
+    from types import SimpleNamespace
     from mhealthdata import parsers
 
     z = make_export(tmp_path / "export.zip")
@@ -177,19 +179,72 @@ def test_archive_normalizes_windows_separators(tmp_path, monkeypatch):
     with zipfile.ZipFile(z) as zf:
         zf.extractall(folder)
 
-    real_relpath = parsers.os.path.relpath
+    joined_relpaths = []
 
     def win_relpath(p, start):
-        return real_relpath(p, start).replace("/", "\\")
+        return os.path.relpath(p, start).replace("/", "\\")
 
-    monkeypatch.setattr(parsers.os, "sep", "\\")
-    monkeypatch.setattr(parsers.os.path, "relpath", win_relpath)
+    def tracking_join(*parts):
+        if len(parts) == 2 and parts[0] == arch_path_box[0]:
+            joined_relpaths.append(parts[1])
+        return os.path.join(*parts)
+
+    arch_path_box = [None]
+    fake_os = SimpleNamespace(
+        sep="\\",
+        listdir=os.listdir,
+        walk=os.walk,
+        path=SimpleNamespace(
+            expanduser=os.path.expanduser,
+            isdir=os.path.isdir,
+            join=tracking_join,
+            relpath=win_relpath,
+        ),
+    )
+    monkeypatch.setattr(parsers, "os", fake_os)
 
     arch = samsunghealth.Archive(folder)
     try:
+        arch_path_box[0] = arch.path
         assert arch.csv_name("device_profile") is not None
         assert "P1.binning_data.json" in arch.base
         assert all("\\" not in n for n in arch.names)
+        if os.name == "nt":
+            assert arch.json("P1.binning_data.json") is not None
+            assert joined_relpaths and all("/" not in p for p in joined_relpaths)
+        else:
+            # Verify Archive.read() translates POSIX '/' back to fake_os.sep before os.path.join.
+            try:
+                arch.read(arch.base["P1.binning_data.json"])
+            except OSError:
+                pass
+            assert joined_relpaths and all("/" not in p and "\\" in p for p in joined_relpaths)
     finally:
         arch.close()
 
+
+def test_archive_windows_extended_length_path(tmp_path):
+    """Archive.read() succeeds on Windows extended-length (\\\\?\\) directory roots."""
+    import os
+    import pytest
+    from mhealthdata import SamsungHealthLoader
+
+    if os.name != "nt":
+        pytest.skip("Windows extended-length (\\\\?\\) paths are NT-specific")
+
+    z = make_export(tmp_path / "export.zip")
+    folder = tmp_path / "ext"
+    with zipfile.ZipFile(z) as zf:
+        zf.extractall(folder)
+
+    ext_root = "\\\\?\\" + os.path.abspath(folder)
+    arch = samsunghealth.Archive(ext_root)
+    try:
+        bins = arch.json("P1.binning_data.json")
+        assert isinstance(bins, list) and len(bins) == 144
+    finally:
+        arch.close()
+
+    wd = SamsungHealthLoader(ext_root)
+    assert wd.warnings == []
+    assert wd.get_device_data("All")["steps"].sum() == 150
