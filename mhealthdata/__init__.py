@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 
-__version__ = "0.2.3"
+__version__ = "0.2.4"
 
 from mhealthdata.parsers import (
     AppleHealthLoader, SamsungHealthLoader, FitbitLoader, GoogleHealthLoader, get_sleep_dict, get_tz_src_dict,
