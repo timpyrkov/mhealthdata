@@ -129,3 +129,67 @@ def test_samsunghealth(tmp_path):
     assert np.array_equal(a["steps"], b["steps"])
     assert b["bpm"][i, 10 * 60 + 5] == 85
     assert b["sleep"][i, 0 * 60 + 30] == 7                    # 22:30 UTC + 2 h
+
+
+def test_samsunghealth_extracted_folder_and_orphan_json(tmp_path):
+    """Extracted folder (including nested subfolders and unreferenced JSONs) matches the zip."""
+    from mhealthdata import SamsungHealthLoader, parsers
+
+    z = make_export(tmp_path / "export.zip")
+    folder = tmp_path / "data"
+    with zipfile.ZipFile(z) as zf:
+        zf.extractall(folder)
+
+    # Add an unreferenced/orphan binning JSON (not listed in any CSV) to ensure no KeyError.
+    orphan = folder / ROOT / "jsons" / "com.samsung.shealth.tracker.pedometer_day_summary" / "0" / "orphan.binning_data.json"
+    orphan.parent.mkdir(parents=True, exist_ok=True)
+    orphan.write_text(json.dumps([{"mStepCount": 999} for _ in range(144)]), encoding="utf-8")
+
+    # Add a sibling folder so Archive does not unwrap the single subfolder.
+    (folder / "extra").mkdir()
+
+    assert samsunghealth.is_samsunghealth_export(folder)
+    arch = parsers.Archive(folder)
+    try:
+        assert all("\\" not in n for n in arch.names)
+        assert "P1.binning_data.json" in arch.base
+    finally:
+        arch.close()
+
+    from_zip = SamsungHealthLoader(z)
+    from_dir = SamsungHealthLoader(folder)
+    assert from_dir.warnings == []
+    assert from_dir.devices == from_zip.devices
+    for dev in ("All", "Mobile", "Wearable"):
+        dz = from_zip.get_device_data(dev)
+        dd = from_dir.get_device_data(dev)
+        assert set(dd) == set(dz)
+        for k in dz:
+            assert np.array_equal(np.asarray(dd[k]), np.asarray(dz[k]), equal_nan=np.asarray(dz[k]).dtype.kind == "f")
+
+
+def test_archive_normalizes_windows_separators(tmp_path, monkeypatch):
+    """Archive normalizes backslash separators from os.path.relpath even when tested on POSIX."""
+    from mhealthdata import parsers
+
+    z = make_export(tmp_path / "export.zip")
+    folder = tmp_path / "extracted"
+    with zipfile.ZipFile(z) as zf:
+        zf.extractall(folder)
+
+    real_relpath = parsers.os.path.relpath
+
+    def win_relpath(p, start):
+        return real_relpath(p, start).replace("/", "\\")
+
+    monkeypatch.setattr(parsers.os, "sep", "\\")
+    monkeypatch.setattr(parsers.os.path, "relpath", win_relpath)
+
+    arch = samsunghealth.Archive(folder)
+    try:
+        assert arch.csv_name("device_profile") is not None
+        assert "P1.binning_data.json" in arch.base
+        assert all("\\" not in n for n in arch.names)
+    finally:
+        arch.close()
+

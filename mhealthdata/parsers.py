@@ -63,7 +63,7 @@ class Archive:
             self.names = []
             for root, _, files in os.walk(path):
                 for f in files:
-                    self.names.append(os.path.relpath(os.path.join(root, f), path))
+                    self.names.append(os.path.relpath(os.path.join(root, f), path).replace(os.sep, "/"))
         else:
             self.zf = zipfile.ZipFile(path)
             self.names = [n for n in self.zf.namelist() if not n.endswith("/")]
